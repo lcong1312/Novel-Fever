@@ -1,4 +1,4 @@
-package com.novelfeverrn
+package com.novelfever.app.android
 
 import android.app.Application
 import com.facebook.react.PackageList
