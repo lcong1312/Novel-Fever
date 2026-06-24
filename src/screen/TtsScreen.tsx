@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {Pressable, SafeAreaView, Text, View} from 'react-native';
 import {getChapter} from '../services/api';
-import {defaultSettings, getSettings, saveSettings} from '../services/storage';
+import {defaultSettings, getSettings, saveSettings, getAuthToken} from '../services/storage';
 import {tts, type TtsState} from '../services/tts';
 import type {ReaderSettings, Screen} from '../types';
 import {Stepper, TopAction} from './common';
@@ -23,7 +23,7 @@ export function TtsScreen({
 
   useEffect(() => {
     let alive = true;
-    Promise.all([getSettings(), getChapter(bookId, chapterId)])
+    Promise.all([getSettings(), getAuthToken().then(token => getChapter(bookId, chapterId, token || undefined))])
       .then(([savedSettings, chapter]) => {
         if (!alive) {
           return;
@@ -34,7 +34,9 @@ export function TtsScreen({
         tts.setRate(savedSettings.ttsRate);
         tts.setPitch(savedSettings.ttsPitch);
       })
-      .catch(() => undefined);
+      .catch(err => {
+        console.error("Error loading chapter content in TTS Screen:", err);
+      });
     return () => {
       alive = false;
       tts.stop();

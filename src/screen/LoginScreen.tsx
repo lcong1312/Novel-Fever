@@ -1,26 +1,46 @@
 import React, {useState} from 'react';
-import {Image, Pressable, SafeAreaView, Text, TextInput, View} from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Pressable,
+  SafeAreaView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import {login as loginApi} from '../services/api';
 import {saveSession} from '../services/storage';
 import type {Screen, User} from '../types';
-import {APP_ICON, BottomNav, GOOGLE_ICON, TopAction} from './common';
+import {APP_ICON, BottomNav, TopAction} from './common';
 import {styles} from './styles';
 
-export function LoginScreen({setScreen}: {setScreen: (screen: Screen) => void}) {
+export function LoginScreen({
+  setScreen,
+}: {
+  setScreen: (screen: Screen) => void;
+}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [user, setUser] = useState<User>();
   const [message, setMessage] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   async function submit() {
+    if (submitting) {
+      return;
+    }
     setMessage('');
+    setSubmitting(true);
     try {
       const result = await loginApi(email, password);
       await saveSession(result.token, result.user);
       setUser(result.user);
       setMessage('Đăng nhập thành công');
     } catch (err) {
+      console.error('Login error in AppModel:', err);
       setMessage(err instanceof Error ? err.message : 'Đăng nhập thất bại');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -28,10 +48,15 @@ export function LoginScreen({setScreen}: {setScreen: (screen: Screen) => void}) 
     return (
       <SafeAreaView style={styles.app}>
         <View style={styles.profileLogged}>
-          <Image source={user.avatar ? {uri: user.avatar} : APP_ICON} style={styles.profileAvatar} />
+          <Image
+            source={user.avatar ? {uri: user.avatar} : APP_ICON}
+            style={styles.profileAvatar}
+          />
           <Text style={styles.loginTitle}>{user.name}</Text>
           <Text style={styles.summary}>Level {user.level || 0}</Text>
-          <Pressable style={styles.loginButton} onPress={() => setScreen({name: 'settings'})}>
+          <Pressable
+            style={styles.loginButton}
+            onPress={() => setScreen({name: 'settings'})}>
             <Text style={styles.loginButtonText}>Cài đặt</Text>
           </Pressable>
         </View>
@@ -46,21 +71,32 @@ export function LoginScreen({setScreen}: {setScreen: (screen: Screen) => void}) 
         <TopAction icon="close" onPress={() => setScreen({name: 'explore'})} />
         <TopAction icon="globe" />
       </View>
-      <Image source={APP_ICON} style={styles.loginLogo} />
+      <View style={styles.loginHero}>
+        <View style={styles.loginLogoWrap}>
+          <Image source={APP_ICON} style={styles.loginLogo} />
+        </View>
+        <Text style={styles.loginHeading}>Chào mừng trở lại</Text>
+        <Text style={styles.loginSubtitle}>
+          Đăng nhập để đồng bộ tủ truyện và lịch sử đọc của bạn
+        </Text>
+      </View>
       <View style={styles.loginForm}>
+        <Text style={styles.inputLabel}>Email</Text>
         <View style={styles.inputLine}>
-          <Text style={styles.inputIcon}>✉</Text>
+          <Text style={styles.inputIcon}>@</Text>
           <TextInput
             value={email}
             onChangeText={setEmail}
             placeholder="Email"
             autoCapitalize="none"
+            keyboardType="email-address"
             placeholderTextColor="#888"
             style={styles.loginInput}
           />
         </View>
+        <Text style={styles.inputLabel}>Mật khẩu</Text>
         <View style={styles.inputLine}>
-          <Text style={styles.inputIcon}>▣</Text>
+          <Text style={styles.inputIcon}>●</Text>
           <TextInput
             value={password}
             onChangeText={setPassword}
@@ -70,23 +106,23 @@ export function LoginScreen({setScreen}: {setScreen: (screen: Screen) => void}) 
             style={styles.loginInput}
           />
         </View>
-        <Pressable style={styles.loginButton} onPress={submit}>
-          <Text style={styles.loginButtonText}>Đăng nhập</Text>
-        </Pressable>
-        <Pressable style={styles.googleButton}>
-          <Image source={GOOGLE_ICON} style={styles.googleIcon} />
-        </Pressable>
-        <Pressable style={styles.registerButton} onPress={() => setScreen({name: 'register'})}>
-          <Text style={styles.registerText}>Đăng ký</Text>
-        </Pressable>
-        <Pressable onPress={() => setScreen({name: 'forgot'})}>
-          <Text style={styles.forgotText}>Quên mật khẩu</Text>
+        <Pressable
+          style={[styles.loginButton, submitting && styles.buttonDisabled]}
+          disabled={submitting}
+          onPress={submit}>
+          {submitting ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={styles.loginButtonText}>Đăng nhập</Text>
+          )}
         </Pressable>
         {message ? <Text style={styles.loginMessage}>{message}</Text> : null}
         <Text style={styles.termsText}>
           Khi bạn nhấn đăng nhập mặc nhiên được coi là đồng ý với
         </Text>
-        <Text style={styles.linkText}>Chính sách bảo mật cùng Điều khoản và điều kiện</Text>
+        <Text style={styles.linkText}>
+          Chính sách bảo mật cùng Điều khoản và điều kiện
+        </Text>
       </View>
     </SafeAreaView>
   );

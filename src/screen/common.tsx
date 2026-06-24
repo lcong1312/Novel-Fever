@@ -7,7 +7,8 @@ export const APP_ICON = require('../assets/app-icon.png');
 export const GOOGLE_ICON = require('../assets/google.png');
 export const NO_IMAGE = require('../assets/no-image.jpg');
 
-export const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+export const sleep = (ms: number) =>
+  new Promise(resolve => setTimeout(resolve, ms));
 export const stars = '★★★★★';
 export const rankingTabs = [
   ['view', 'Lượt đọc'],
@@ -76,19 +77,25 @@ type IconName =
   | 'download'
   | 'report'
   | 'mail'
-  | 'lock';
+  | 'lock'
+  | 'unlock'
+  | 'prev'
+  | 'next'
+  | 'book';
 
 export function AppIcon({
   name,
   active,
   size = 24,
+  color: colorOverride,
 }: {
   name: IconName;
   active?: boolean;
   size?: number;
+  color?: string;
 }) {
-  const color = active ? '#111' : '#b8b8b8';
-  const dark = active ? '#111' : '#777';
+  const color = colorOverride || (active ? '#1b6f96' : '#94a3b8');
+  const dark = colorOverride || (active ? '#1b6f96' : '#64748b');
 
   if (name === 'library') {
     return (
@@ -164,56 +171,614 @@ export function AppIcon({
     );
   }
   if (name === 'settings') {
-    return <Text style={[styles.iconGlyph, {fontSize: size - 3, color: dark}]}>⚙</Text>;
+    return (
+      <Text style={[styles.iconGlyph, {fontSize: size - 3, color: dark}]}>
+        ⚙
+      </Text>
+    );
   }
   if (name === 'close') {
-    return <Text style={[styles.iconGlyph, {fontSize: size + 3, color: '#111'}]}>×</Text>;
+    return (
+      <Text style={[styles.iconGlyph, {fontSize: size + 3, color: '#111'}]}>
+        ×
+      </Text>
+    );
   }
   if (name === 'globe') {
-    return <Text style={[styles.iconGlyph, {fontSize: size - 2, color: '#333'}]}>◎</Text>;
+    return (
+      <Text style={[styles.iconGlyph, {fontSize: size - 2, color: '#333'}]}>
+        ◎
+      </Text>
+    );
   }
   if (name === 'back') {
-    return <Text style={[styles.iconGlyph, {fontSize: size + 5, color: '#fff'}]}>‹</Text>;
+    return (
+      <View style={[styles.vectorArrow, {width: size, height: size}]}>
+        <View
+          style={[
+            styles.vectorArrowHead,
+            {borderColor: dark, left: size * 0.1},
+          ]}
+        />
+        <View
+          style={[
+            styles.vectorArrowStem,
+            {backgroundColor: dark, left: size * 0.15, width: size * 0.6},
+          ]}
+        />
+      </View>
+    );
   }
   if (name === 'plus') {
-    return <Text style={[styles.iconGlyph, {fontSize: size - 6, color: '#fff'}]}>＋</Text>;
+    return (
+      <Text style={[styles.iconGlyph, {fontSize: size - 6, color: '#fff'}]}>
+        ＋
+      </Text>
+    );
   }
   if (name === 'mail') {
-    return <Text style={[styles.iconGlyph, {fontSize: size - 7, color: '#999'}]}>✉</Text>;
-  }
-  if (name === 'lock') {
-    return <Text style={[styles.iconGlyph, {fontSize: size - 7, color: '#999'}]}>▣</Text>;
+    return (
+      <Text style={[styles.iconGlyph, {fontSize: size - 7, color: dark}]}>
+        ✉
+      </Text>
+    );
   }
 
-  const simple: Record<string, string> = {
-    chapters: '☰',
-    auto: 'A',
-    bookmark: '□',
-    listen: 'Ω',
-    reload: '↻',
-    comment: '▤',
-    info: '▣',
-    download: '☁',
-    report: '⚐',
-  };
-  return <Text style={[styles.iconGlyph, {fontSize: size - 4, color: dark}]}>{simple[name]}</Text>;
+  // Vector icons for bottom sheet / reader tools
+  if (name === 'chapters') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+          gap: 3,
+        }}>
+        {[0, 1, 2].map(i => (
+          <View
+            key={i}
+            style={{
+              width: size - 4,
+              height: 2,
+              backgroundColor: dark,
+              borderRadius: 1,
+            }}
+          />
+        ))}
+      </View>
+    );
+  }
+  if (name === 'auto') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: 0,
+            height: 0,
+            backgroundColor: 'transparent',
+            borderStyle: 'solid',
+            borderLeftWidth: size - 12,
+            borderRightWidth: 0,
+            borderTopWidth: (size - 14) / 2,
+            borderBottomWidth: (size - 14) / 2,
+            borderLeftColor: dark,
+            borderRightColor: 'transparent',
+            borderTopColor: 'transparent',
+            borderBottomColor: 'transparent',
+            left: 1,
+          }}
+        />
+      </View>
+    );
+  }
+  if (name === 'book') {
+    const w = size - 4;
+    const h = size - 2;
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: w,
+            height: h,
+            backgroundColor: dark,
+            borderRadius: 2,
+            position: 'relative',
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              bottom: 1,
+              left: 1,
+              right: 1,
+              height: 1.5,
+              backgroundColor: '#fff',
+              opacity: 0.8,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              right: 3,
+              top: 0,
+              width: 2,
+              height: h * 0.4,
+              backgroundColor: '#f1f5f9',
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'bookmark') {
+    const w = size - 10;
+    const h = size - 4;
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: w,
+            height: h,
+            borderWidth: 2,
+            borderColor: dark,
+            borderBottomWidth: 0,
+            borderRadius: 2,
+            position: 'relative',
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              bottom: -2,
+              left: -2,
+              width: w / 2 + 1.4,
+              height: 2,
+              backgroundColor: dark,
+              transform: [{skewY: '25deg'}, {translateY: -w / 6}],
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              bottom: -2,
+              right: -2,
+              width: w / 2 + 1.4,
+              height: 2,
+              backgroundColor: dark,
+              transform: [{skewY: '-25deg'}, {translateY: -w / 6}],
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'listen') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 6,
+            height: size - 6,
+            borderWidth: 2,
+            borderColor: dark,
+            borderBottomWidth: 0,
+            borderTopLeftRadius: (size - 6) / 2,
+            borderTopRightRadius: (size - 6) / 2,
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            flexDirection: 'row',
+            paddingHorizontal: 0,
+          }}>
+          <View
+            style={{
+              width: 3,
+              height: 7,
+              backgroundColor: dark,
+              borderRadius: 1.5,
+              position: 'absolute',
+              left: -2,
+              bottom: -1,
+            }}
+          />
+          <View
+            style={{
+              width: 3,
+              height: 7,
+              backgroundColor: dark,
+              borderRadius: 1.5,
+              position: 'absolute',
+              right: -2,
+              bottom: -1,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'reload') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 6,
+            height: size - 6,
+            borderRadius: (size - 6) / 2,
+            borderWidth: 2,
+            borderColor: dark,
+            borderTopColor: 'transparent',
+            transform: [{rotate: '-45deg'}],
+            justifyContent: 'flex-start',
+            alignItems: 'center',
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              top: -2,
+              right: -3,
+              width: 0,
+              height: 0,
+              borderStyle: 'solid',
+              borderLeftWidth: 4,
+              borderRightWidth: 4,
+              borderBottomWidth: 6,
+              borderLeftColor: 'transparent',
+              borderRightColor: 'transparent',
+              borderBottomColor: dark,
+              transform: [{rotate: '90deg'}],
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'comment') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 4,
+            height: size - 8,
+            borderRadius: 3,
+            borderWidth: 2,
+            borderColor: dark,
+            position: 'relative',
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              bottom: -5,
+              left: 3,
+              width: 0,
+              height: 0,
+              borderStyle: 'solid',
+              borderLeftWidth: 4,
+              borderRightWidth: 0,
+              borderTopWidth: 4,
+              borderBottomWidth: 0,
+              borderLeftColor: dark,
+              borderTopColor: 'transparent',
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'info') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 4,
+            height: size - 4,
+            borderRadius: (size - 4) / 2,
+            borderWidth: 2,
+            borderColor: dark,
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}>
+          <View
+            style={{
+              width: 2,
+              height: 2,
+              backgroundColor: dark,
+              borderRadius: 1,
+              marginBottom: 2,
+            }}
+          />
+          <View
+            style={{
+              width: 2,
+              height: 6,
+              backgroundColor: dark,
+              borderRadius: 1,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'download') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View style={{alignItems: 'center', marginBottom: 2}}>
+          <View style={{width: 2, height: size - 16, backgroundColor: dark}} />
+          <View
+            style={{
+              width: 0,
+              height: 0,
+              borderStyle: 'solid',
+              borderLeftWidth: 4,
+              borderRightWidth: 4,
+              borderTopWidth: 4,
+              borderLeftColor: 'transparent',
+              borderRightColor: 'transparent',
+              borderTopColor: dark,
+              marginTop: -1,
+            }}
+          />
+        </View>
+        <View
+          style={{
+            width: size - 4,
+            height: 4,
+            borderWidth: 2,
+            borderColor: dark,
+            borderTopWidth: 0,
+            position: 'absolute',
+            bottom: 2,
+          }}
+        />
+      </View>
+    );
+  }
+  if (name === 'lock') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 12,
+            height: size - 10,
+            borderWidth: 2,
+            borderColor: dark,
+            borderBottomWidth: 0,
+            borderTopLeftRadius: (size - 12) / 2,
+            borderTopRightRadius: (size - 12) / 2,
+            position: 'absolute',
+            top: 1,
+          }}
+        />
+        <View
+          style={{
+            width: size - 8,
+            height: size - 12,
+            borderRadius: 2,
+            borderWidth: 2,
+            borderColor: dark,
+            position: 'absolute',
+            bottom: 2,
+            backgroundColor: '#fff',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}>
+          <View style={{width: 2, height: 4, backgroundColor: dark}} />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'unlock') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: size - 12,
+            height: size - 10,
+            borderWidth: 2,
+            borderColor: dark,
+            borderBottomWidth: 0,
+            borderTopLeftRadius: (size - 12) / 2,
+            borderTopRightRadius: (size - 12) / 2,
+            position: 'absolute',
+            top: 1,
+            left: 3,
+            transform: [{rotate: '-15deg'}],
+          }}
+        />
+        <View
+          style={{
+            width: size - 8,
+            height: size - 12,
+            borderRadius: 2,
+            borderWidth: 2,
+            borderColor: dark,
+            position: 'absolute',
+            bottom: 2,
+            backgroundColor: '#fff',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}>
+          <View style={{width: 2, height: 4, backgroundColor: dark}} />
+        </View>
+      </View>
+    );
+  }
+  if (name === 'prev') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: 8,
+            height: 8,
+            borderLeftWidth: 2,
+            borderBottomWidth: 2,
+            borderColor: dark,
+            transform: [{rotate: '45deg'}],
+            left: 2,
+          }}
+        />
+      </View>
+    );
+  }
+  if (name === 'next') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: 8,
+            height: 8,
+            borderRightWidth: 2,
+            borderTopWidth: 2,
+            borderColor: dark,
+            transform: [{rotate: '45deg'}],
+            right: 2,
+          }}
+        />
+      </View>
+    );
+  }
+  if (name === 'report') {
+    return (
+      <View
+        style={{
+          width: size,
+          height: size,
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}>
+        <View
+          style={{
+            width: 0,
+            height: 0,
+            borderStyle: 'solid',
+            borderLeftWidth: 8,
+            borderRightWidth: 8,
+            borderBottomWidth: 14,
+            borderLeftColor: 'transparent',
+            borderRightColor: 'transparent',
+            borderBottomColor: dark,
+            justifyContent: 'center',
+            alignItems: 'center',
+            position: 'relative',
+          }}>
+          <View
+            style={{
+              position: 'absolute',
+              top: 3,
+              width: 2,
+              height: 5,
+              backgroundColor: '#fff',
+              borderRadius: 0.5,
+            }}
+          />
+          <View
+            style={{
+              position: 'absolute',
+              top: 9,
+              width: 2,
+              height: 2,
+              backgroundColor: '#fff',
+              borderRadius: 1,
+            }}
+          />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <Text style={[styles.iconGlyph, {fontSize: size - 4, color: dark}]}>?</Text>
+  );
 }
 
 export function TopAction({
   children,
   icon,
   onPress,
+  color,
 }: {
   children?: string;
   icon?: IconName;
   onPress?: () => void;
+  color?: string;
 }) {
   return (
     <Pressable style={styles.topAction} onPress={onPress}>
       {icon ? (
-        <AppIcon name={icon} size={24} />
+        <AppIcon name={icon} size={24} color={color} />
       ) : (
-        <Text style={styles.topActionText}>{children}</Text>
+        <Text style={[styles.topActionText, color ? {color} : null]}>
+          {children}
+        </Text>
       )}
     </Pressable>
   );
@@ -253,28 +818,46 @@ export function BottomNav({
 export function HorizontalCovers({
   books,
   onOpen,
+  selectedBookId,
 }: {
   books: Book[];
   onOpen: (book: Book) => void;
+  selectedBookId?: string;
 }) {
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-      {books.slice(0, 8).map(book => (
-        <Pressable key={book.id} onPress={() => onOpen(book)}>
-          <Image source={coverSource(book)} style={styles.tinyCover} />
+      {books.slice(0, 20).map((book, index) => (
+        <Pressable key={`${book.id}-${index}`} onPress={() => onOpen(book)}>
+          <Image
+            source={coverSource(book)}
+            style={[
+              styles.tinyCover,
+              selectedBookId === book.id && styles.tinyCoverActive,
+            ]}
+          />
         </Pressable>
       ))}
     </ScrollView>
   );
 }
 
-export function SectionTitle({title}: {title: string}) {
-  return (
+export function SectionTitle({
+  title,
+  onPress,
+}: {
+  title: string;
+  onPress?: () => void;
+}) {
+  const content = (
     <View style={styles.sectionHead}>
       <Text style={styles.sectionTitle}>{title}</Text>
       <Text style={styles.chevron}>›</Text>
     </View>
   );
+  if (onPress) {
+    return <Pressable onPress={onPress}>{content}</Pressable>;
+  }
+  return content;
 }
 
 export function SheetTool({

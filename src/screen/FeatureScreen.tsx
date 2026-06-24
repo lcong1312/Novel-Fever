@@ -1,5 +1,12 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {Pressable, SafeAreaView, ScrollView, Text, TextInput, View} from 'react-native';
+import {
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import {
   changeEmail,
   changePassword,
@@ -33,7 +40,11 @@ import {
   submitRating,
   updateUserSettings,
 } from '../services/api';
-import {getAuthToken, getLibrarySettings, saveLibrarySettings} from '../services/storage';
+import {
+  getAuthToken,
+  getLibrarySettings,
+  saveLibrarySettings,
+} from '../services/storage';
 import type {Screen} from '../types';
 import {TopAction} from './common';
 import {styles} from './styles';
@@ -103,9 +114,15 @@ export function FeatureScreen({screen, setScreen}: Props) {
 
   const needsForm = useMemo(
     () =>
-      ['comments', 'addReview', 'rating', 'report', 'tickets', 'ticket', 'redeem'].includes(
-        screen.name,
-      ) ||
+      [
+        'comments',
+        'addReview',
+        'rating',
+        'report',
+        'tickets',
+        'ticket',
+        'redeem',
+      ].includes(screen.name) ||
       [
         'register',
         'forgot',
@@ -129,7 +146,26 @@ export function FeatureScreen({screen, setScreen}: Props) {
         }
       } catch (err) {
         if (alive) {
-          setItems([err instanceof Error ? err.message : 'Không tải được dữ liệu.']);
+          if (screen.name === 'comments') {
+            console.error('Error loading comments:', err);
+          } else if (screen.name === 'missions') {
+            console.error('Error loading tasks:', err);
+          } else if (screen.name === 'balance') {
+            console.error('Error loading balance:', err);
+          } else if (screen.name === 'transactions') {
+            console.error('Error loading transactions:', err);
+          } else if (screen.name === 'tickets') {
+            console.error('Error loading tickets:', err);
+          } else if (screen.name === 'messages') {
+            console.error('Error loading chat rooms:', err);
+          } else if (screen.name === 'ticket') {
+            console.error('Error loading ticket detail:', err);
+          } else {
+            console.error(`Error loading feature ${screen.name}:`, err);
+          }
+          setItems([
+            err instanceof Error ? err.message : 'Không tải được dữ liệu.',
+          ]);
         }
       }
     });
@@ -193,7 +229,10 @@ export function FeatureScreen({screen, setScreen}: Props) {
         await upgradeAccount(body || 'monthly', token);
       } else if (screen.name === 'missions') {
         await claimTask(body, token);
-      } else if (screen.name === 'profileSettings' || screen.name === 'userSettings') {
+      } else if (
+        screen.name === 'profileSettings' ||
+        screen.name === 'userSettings'
+      ) {
         await updateUserSettings({name: body, bio: extra}, token);
       }
       setBody('');
@@ -206,9 +245,14 @@ export function FeatureScreen({screen, setScreen}: Props) {
 
   return (
     <SafeAreaView style={styles.app}>
-      <ScrollView contentContainerStyle={styles.featureScreen}>
+      <ScrollView
+        contentContainerStyle={styles.featureScreen}
+        showsVerticalScrollIndicator={false}>
         <View style={styles.featureTop}>
-          <TopAction icon="close" onPress={() => setScreen({name: 'profile'})} />
+          <TopAction
+            icon="close"
+            onPress={() => setScreen({name: 'profile'})}
+          />
           <Text style={styles.featureTitle}>{title}</Text>
           <View style={styles.topAction} />
         </View>
@@ -224,9 +268,17 @@ export function FeatureScreen({screen, setScreen}: Props) {
         ) : null}
 
         {screen.name === 'libSettings' ? <LibrarySettingsPanel /> : null}
-        {screen.name === 'notificationConfig' ? <TogglePanel labels={['Chương mới', 'Tương tác', 'Tin nhắn', 'Khuyến mãi']} /> : null}
-        {screen.name === 'config' ? <TogglePanel labels={['Tiếng Việt', 'English', 'Theo hệ thống']} /> : null}
-        {screen.name === 'themeConfig' ? <TogglePanel labels={['Sáng', 'Tối', 'Theo hệ thống']} /> : null}
+        {screen.name === 'notificationConfig' ? (
+          <TogglePanel
+            labels={['Chương mới', 'Tương tác', 'Tin nhắn', 'Khuyến mãi']}
+          />
+        ) : null}
+        {screen.name === 'config' ? (
+          <TogglePanel labels={['Tiếng Việt', 'English', 'Theo hệ thống']} />
+        ) : null}
+        {screen.name === 'themeConfig' ? (
+          <TogglePanel labels={['Sáng', 'Tối', 'Theo hệ thống']} />
+        ) : null}
         {screen.name === 'vipSettings' ? <PremiumPanel /> : null}
         {screen.name === 'profileSettings' || screen.name === 'userSettings' ? (
           <ProfileSettingsPanel
@@ -257,7 +309,9 @@ export function FeatureScreen({screen, setScreen}: Props) {
                 value={score}
                 onChangeText={setScore}
                 keyboardType="numeric"
-                placeholder={screen.name === 'addReview' ? 'Điểm tổng quát' : 'Điểm'}
+                placeholder={
+                  screen.name === 'addReview' ? 'Điểm tổng quát' : 'Điểm'
+                }
                 style={styles.featureInput}
               />
             ) : null}
@@ -286,7 +340,12 @@ export function FeatureScreen({screen, setScreen}: Props) {
                 />
               </>
             ) : null}
-            {['register', 'passwordSettings', 'profileSettings', 'userSettings'].includes(screen.name) ? (
+            {[
+              'register',
+              'passwordSettings',
+              'profileSettings',
+              'userSettings',
+            ].includes(screen.name) ? (
               <TextInput
                 value={extra}
                 onChangeText={setExtra}
@@ -297,7 +356,10 @@ export function FeatureScreen({screen, setScreen}: Props) {
                     ? 'Mật khẩu'
                     : 'Mô tả / thông tin thêm'
                 }
-                secureTextEntry={screen.name === 'passwordSettings' || screen.name === 'register'}
+                secureTextEntry={
+                  screen.name === 'passwordSettings' ||
+                  screen.name === 'register'
+                }
                 style={styles.featureInput}
               />
             ) : null}
@@ -307,7 +369,12 @@ export function FeatureScreen({screen, setScreen}: Props) {
               placeholder={
                 screen.name === 'redeem'
                   ? 'Mã đổi thưởng'
-                  : ['register', 'forgot', 'resendVerify', 'emailSettings'].includes(screen.name)
+                  : [
+                      'register',
+                      'forgot',
+                      'resendVerify',
+                      'emailSettings',
+                    ].includes(screen.name)
                   ? 'Email'
                   : screen.name === 'passwordSettings'
                   ? 'Mật khẩu mới'
@@ -323,7 +390,15 @@ export function FeatureScreen({screen, setScreen}: Props) {
                   ? 'Ghi chú'
                   : 'Nội dung'
               }
-              multiline={!['register', 'forgot', 'resendVerify', 'passwordSettings', 'emailSettings'].includes(screen.name)}
+              multiline={
+                ![
+                  'register',
+                  'forgot',
+                  'resendVerify',
+                  'passwordSettings',
+                  'emailSettings',
+                ].includes(screen.name)
+              }
               secureTextEntry={screen.name === 'passwordSettings'}
               style={[
                 styles.featureInput,
@@ -360,31 +435,44 @@ async function loadFeature(screen: Screen, token?: string) {
   }
   if (screen.name === 'missions') {
     return (await getMissions(token)).map(
-      item => `${item.completed ? '✓' : '○'} ${item.title}${item.reward ? ` · +${item.reward}` : ''}`,
+      item =>
+        `${item.completed ? '✓' : '○'} ${item.title}${
+          item.reward ? ` · +${item.reward}` : ''
+        }`,
     );
   }
   if (screen.name === 'notifications') {
-    return (await getNotifications(token)).map(item => `${item.title}${item.body ? `\n${item.body}` : ''}`);
+    return (await getNotifications(token)).map(
+      item => `${item.title}${item.body ? `\n${item.body}` : ''}`,
+    );
   }
   if (screen.name === 'messages') {
-    return (await getChatRooms(token)).map(item => `${item.title}${item.lastMessage ? `\n${item.lastMessage}` : ''}`);
+    return (await getChatRooms(token)).map(
+      item => `${item.title}${item.lastMessage ? `\n${item.lastMessage}` : ''}`,
+    );
   }
   if (screen.name === 'tickets') {
-    return (await getTickets(token)).map(item => `${item.title} · ${item.status || 'open'}`);
+    return (await getTickets(token)).map(
+      item => `${item.title} · ${item.status || 'open'}`,
+    );
   }
   if (screen.name === 'transactions') {
-    return (await getTransactions(token)).map(item => `${item.title}${item.amount ? ` · ${item.amount}` : ''}`);
+    return (await getTransactions(token)).map(
+      item => `${item.title}${item.amount ? ` · ${item.amount}` : ''}`,
+    );
   }
   if (screen.name === 'loginSessions') {
     return (await getLoginSessions(token)).map(
       item =>
-        `${item.current ? '✓ ' : ''}${item.title}${item.ip ? ` · ${item.ip}` : ''}${
-          item.updatedAt ? `\n${item.updatedAt}` : ''
-        }`,
+        `${item.current ? '✓ ' : ''}${item.title}${
+          item.ip ? ` · ${item.ip}` : ''
+        }${item.updatedAt ? `\n${item.updatedAt}` : ''}`,
     );
   }
   if (screen.name === 'faqs') {
-    return (await getFaqs()).map(item => `${item.question}${item.answer ? `\n${item.answer}` : ''}`);
+    return (await getFaqs()).map(
+      item => `${item.question}${item.answer ? `\n${item.answer}` : ''}`,
+    );
   }
   if (screen.name === 'suggest') {
     return (await getSuggestedBooks(screen.bookId || '', 20)).map(
@@ -393,7 +481,10 @@ async function loadFeature(screen: Screen, token?: string) {
   }
   if (screen.name === 'contents') {
     return (await getChapters(screen.bookId)).map(
-      item => `${item.index}. ${item.title}${item.price ? ` · ${item.price} xu` : ''}`,
+      item =>
+        `${item.index}. ${item.title}${
+          item.price ? ` · ${item.price} xu` : ''
+        }`,
     );
   }
   if (screen.name === 'fans') {
@@ -403,14 +494,23 @@ async function loadFeature(screen: Screen, token?: string) {
   }
   if (screen.name === 'balance') {
     const payload = await getBalance(token);
-    return Object.entries(payload.data || payload).map(([key, value]) => `${key}: ${String(value)}`);
+    return Object.entries(payload.data || payload).map(
+      ([key, value]) => `${key}: ${String(value)}`,
+    );
   }
   if (screen.name === 'ballot') {
     const payload = await getBallot(token);
-    return Object.entries(payload.data || payload).map(([key, value]) => `${key}: ${String(value)}`);
+    return Object.entries(payload.data || payload).map(
+      ([key, value]) => `${key}: ${String(value)}`,
+    );
   }
   if (screen.name === 'vipSettings') {
-    return ['Tải chương offline', 'Không quảng cáo', 'Dùng thử 1 tháng miễn phí', 'Nhập gói VIP để đăng ký qua server.'];
+    return [
+      'Tải chương offline',
+      'Không quảng cáo',
+      'Dùng thử 1 tháng miễn phí',
+      'Nhập gói VIP để đăng ký qua server.',
+    ];
   }
   if (screen.name === 'register') {
     return ['Nhập email, mật khẩu và tên hiển thị để tạo tài khoản mới.'];
@@ -429,10 +529,18 @@ async function loadFeature(screen: Screen, token?: string) {
   }
   if (screen.name === 'config') {
     const payload = await getAppConfig().catch(() => undefined);
-    return payload ? Object.entries(payload.data || payload).map(([key, value]) => `${key}: ${String(value)}`) : [];
+    return payload
+      ? Object.entries(payload.data || payload).map(
+          ([key, value]) => `${key}: ${String(value)}`,
+        )
+      : [];
   }
   if (screen.name === 'setup') {
-    return ['Chọn ngôn ngữ', 'Chọn chế độ đọc', 'Đăng nhập để đồng bộ thư viện'];
+    return [
+      'Chọn ngôn ngữ',
+      'Chọn chế độ đọc',
+      'Đăng nhập để đồng bộ thư viện',
+    ];
   }
   if (screen.name === 'publicProfile') {
     return [`Người dùng: ${screen.userId}`];
@@ -443,7 +551,11 @@ async function loadFeature(screen: Screen, token?: string) {
   return [];
 }
 
-function GiftPanel({onGift}: {onGift: (gift: string, quantity: number) => Promise<void>}) {
+function GiftPanel({
+  onGift,
+}: {
+  onGift: (gift: string, quantity: number) => Promise<void>;
+}) {
   const gifts = [
     {type: 'candy', name: 'Kẹo ngọt', price: 5},
     {type: 'flower', name: 'Bó hoa', price: 10},
@@ -457,33 +569,46 @@ function GiftPanel({onGift}: {onGift: (gift: string, quantity: number) => Promis
   const gift = gifts[selected];
   return (
     <View>
-      <Text style={styles.featureItemText}>Chọn quà tặng để cổ vũ dịch giả và tác giả:</Text>
+      <Text style={styles.featureItemText}>
+        Chọn quà tặng để cổ vũ dịch giả và tác giả:
+      </Text>
       <View style={styles.giftGrid}>
         {gifts.map((item, index) => (
-        <Pressable
-          key={item.type}
-          style={[styles.giftItem, selected === index && styles.giftItemActive]}
-          onPress={() => setSelected(index)}>
-          <Text style={styles.giftIcon}>◆</Text>
-          <Text style={styles.giftText}>{item.name}</Text>
-          <Text style={styles.giftPrice}>{item.price} xu</Text>
-        </Pressable>
-      ))}
+          <Pressable
+            key={item.type}
+            style={[
+              styles.giftItem,
+              selected === index && styles.giftItemActive,
+            ]}
+            onPress={() => setSelected(index)}>
+            <Text style={styles.giftIcon}>◆</Text>
+            <Text style={styles.giftText}>{item.name}</Text>
+            <Text style={styles.giftPrice}>{item.price} xu</Text>
+          </Pressable>
+        ))}
       </View>
       <View style={styles.giftQuantity}>
         <Text style={styles.contentCount}>Số lượng:</Text>
         <View style={styles.stepRow}>
-          <Pressable style={styles.stepButton} onPress={() => setQuantity(value => Math.max(1, value - 1))}>
+          <Pressable
+            style={styles.stepButton}
+            onPress={() => setQuantity(value => Math.max(1, value - 1))}>
             <Text style={styles.stepText}>-</Text>
           </Pressable>
           <Text style={styles.contentCount}>{quantity}</Text>
-          <Pressable style={styles.stepButton} onPress={() => setQuantity(value => value + 1)}>
+          <Pressable
+            style={styles.stepButton}
+            onPress={() => setQuantity(value => value + 1)}>
             <Text style={styles.stepText}>+</Text>
           </Pressable>
         </View>
       </View>
-      <Pressable style={styles.featureButton} onPress={() => onGift(gift.type, quantity)}>
-        <Text style={styles.featureButtonText}>Tặng Quà ({gift.price * quantity} Xu)</Text>
+      <Pressable
+        style={styles.featureButton}
+        onPress={() => onGift(gift.type, quantity)}>
+        <Text style={styles.featureButtonText}>
+          Tặng Quà ({gift.price * quantity} Xu)
+        </Text>
       </Pressable>
     </View>
   );
@@ -572,7 +697,9 @@ function ProfileSettingsPanel({
         multiline
         style={[styles.featureInput, styles.featureTextarea]}
       />
-      <Pressable style={styles.featureButton} onPress={() => onSave({name, bio})}>
+      <Pressable
+        style={styles.featureButton}
+        onPress={() => onSave({name, bio})}>
         <Text style={styles.featureButtonText}>Lưu</Text>
       </Pressable>
       {showDestroy && onDestroy ? (

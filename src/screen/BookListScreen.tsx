@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Image,
@@ -51,10 +51,26 @@ const filterSections: Array<{
 }> = [
   {key: 'type', title: 'Loại', options: ['Chuyển ngữ', 'Sáng tác']},
   {key: 'gender', title: 'Giới tính', options: ['Truyện nam', 'Truyện nữ']},
-  {key: 'status', title: 'Tình trạng', options: ['Còn tiếp', 'Hoàn thành', 'Tạm dừng']},
-  {key: 'attribute', title: 'Thuộc tính', options: ['Chọn lọc', 'Chất lượng cao', 'Miễn phí', 'Thu phí']},
-  {key: 'chapters', title: 'Số chương', options: ['< 300', '300-600', '600-1000', '> 1000']},
-  {key: 'published', title: 'Ngày xuất bản', options: ['Trong 1 tuần', 'Trong 1 tháng', 'Trong 3 tháng', 'Trong 1 năm']},
+  {
+    key: 'status',
+    title: 'Tình trạng',
+    options: ['Còn tiếp', 'Hoàn thành', 'Tạm dừng'],
+  },
+  {
+    key: 'attribute',
+    title: 'Thuộc tính',
+    options: ['Chọn lọc', 'Chất lượng cao', 'Miễn phí', 'Thu phí'],
+  },
+  {
+    key: 'chapters',
+    title: 'Số chương',
+    options: ['< 300', '300-600', '600-1000', '> 1000'],
+  },
+  {
+    key: 'published',
+    title: 'Ngày xuất bản',
+    options: ['Trong 1 tuần', 'Trong 1 tháng', 'Trong 3 tháng', 'Trong 1 năm'],
+  },
   {
     key: 'genre',
     title: 'Thể loại',
@@ -89,7 +105,18 @@ const filterSections: Array<{
   {
     key: 'character',
     title: 'Tính cách nhân vật chính',
-    options: ['Điềm Đạm', 'Nhiệt Huyết', 'Vô Sỉ', 'Thiết Huyết', 'Nhẹ Nhàng', 'Cơ Trí', 'Lãnh Khốc', 'Kiêu Ngạo', 'Ngu Ngốc', 'Giảo Hoạt'],
+    options: [
+      'Điềm Đạm',
+      'Nhiệt Huyết',
+      'Vô Sỉ',
+      'Thiết Huyết',
+      'Nhẹ Nhàng',
+      'Cơ Trí',
+      'Lãnh Khốc',
+      'Kiêu Ngạo',
+      'Ngu Ngốc',
+      'Giảo Hoạt',
+    ],
   },
   {
     key: 'world',
@@ -158,11 +185,50 @@ const filterSections: Array<{
   },
 ];
 
-export function BookListScreen({setScreen}: {setScreen: (screen: Screen) => void}) {
+export function BookListScreen({
+  setScreen,
+  initialSort,
+  initialTitle,
+}: {
+  setScreen: (screen: Screen) => void;
+  initialSort?: string;
+  initialTitle?: string;
+}) {
   const [books, setBooks] = useState<Book[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [page, setPage] = useState(1);
+  const [hasNextPage, setHasNextPage] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [filters, setFilters] = useState<FilterState>({sort: '-new_chap_at'});
+  const [filters, setFilters] = useState<FilterState>({
+    sort: initialSort || '-new_chap_at',
+  });
+  const [isFiltering, setIsFiltering] = useState(false);
+  const isFilteringRef = useRef(false);
+
+  const handleSubmitFilters = (nextFilters: FilterState) => {
+    const changed =
+      Object.keys(nextFilters).some(
+        key =>
+          nextFilters[key as keyof FilterState] !==
+          filters[key as keyof FilterState],
+      ) ||
+      Object.keys(filters).some(
+        key =>
+          nextFilters[key as keyof FilterState] !==
+          filters[key as keyof FilterState],
+      );
+
+    if (!changed) {
+      setFilterOpen(false);
+      return;
+    }
+
+    isFilteringRef.current = true;
+    setIsFiltering(true);
+    setFilters(nextFilters);
+  };
+
   const filterSummary = useMemo(
     () =>
       Object.entries(filters)
@@ -175,42 +241,111 @@ export function BookListScreen({setScreen}: {setScreen: (screen: Screen) => void
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setBooks([]);
+    setPage(1);
+    setHasNextPage(true);
     findBooks({
       sort: filters.sort,
-      limit: 30,
+      page: 1,
+      limit: 20,
       filters: buildApiFilters(filters),
     })
       .then(value => {
         if (alive) {
           setBooks(value.books);
+          setHasNextPage(!!value.pagination?.next);
+          if (isFilteringRef.current) {
+            setFilterOpen(false);
+            setIsFiltering(false);
+            isFilteringRef.current = false;
+          }
         }
       })
-      .catch(() => listBooks().then(value => alive && setBooks(value)))
+      .catch(err => {
+        console.error('Error loading books in BookListScreen:', err);
+        if (isFilteringRef.current) {
+          setFilterOpen(false);
+          setIsFiltering(false);
+          isFilteringRef.current = false;
+        }
+        return listBooks().then(value => alive && setBooks(value));
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
   }, [filters]);
 
+  const loadMore = () => {
+    if (loading || loadingMore || !hasNextPage) {
+      return;
+    }
+    setLoadingMore(true);
+    const nextPage = page + 1;
+    findBooks({
+      sort: filters.sort,
+      page: nextPage,
+      limit: 20,
+      filters: buildApiFilters(filters),
+    })
+      .then(value => {
+        setBooks(prev => [...prev, ...value.books]);
+        setPage(nextPage);
+        setHasNextPage(!!value.pagination?.next);
+      })
+      .catch(err => {
+        console.error('Error loading more books in BookListScreen:', err);
+      })
+      .finally(() => {
+        setLoadingMore(false);
+      });
+  };
+
   return (
     <SafeAreaView style={styles.app}>
       <View style={styles.bookListTop}>
-        <TopAction onPress={() => setScreen({name: 'explore'})}>‹</TopAction>
-        <Text style={styles.bookListTitle}>Danh Sách Truyện</Text>
+        <TopAction icon="back" onPress={() => setScreen({name: 'explore'})} />
+        <Text style={styles.bookListTitle}>
+          {initialTitle || 'Danh Sách Truyện'}
+        </Text>
         <TopAction icon="filter" onPress={() => setFilterOpen(true)} />
       </View>
-      {filterSummary ? (
-        <Text style={styles.bookListSummary} numberOfLines={1}>
-          {filterSummary}
-        </Text>
-      ) : null}
-      <ScrollView contentContainerStyle={styles.bookListContent}>
-        {loading ? <ActivityIndicator style={styles.loading} /> : null}
-        {books.map(book => (
+      <ScrollView
+        contentContainerStyle={styles.bookListContent}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={400}
+        onScroll={event => {
+          const {layoutMeasurement, contentOffset, contentSize} =
+            event.nativeEvent;
+          const isNearBottom =
+            layoutMeasurement.height + contentOffset.y >=
+            contentSize.height - 100;
+          if (isNearBottom) {
+            loadMore();
+          }
+        }}>
+        {loading && books.length === 0 ? (
+          <ActivityIndicator
+            style={styles.loading}
+            color="#1b6f96"
+            size="large"
+          />
+        ) : null}
+        {books.map((book, index) => (
           <Pressable
-            key={book.id}
+            key={`${book.id}-${index}`}
             style={styles.bookListRow}
-            onPress={() => setScreen({name: 'detail', bookId: book.id})}>
+            onPress={() =>
+              setScreen({
+                name: 'detail',
+                bookId: book.id,
+                backScreen: {
+                  name: 'bookList',
+                  sort: initialSort,
+                  title: initialTitle,
+                },
+              })
+            }>
             <Image source={coverSource(book)} style={styles.bookListCover} />
             <View style={styles.bookListInfo}>
               <Text style={styles.bookListTags} numberOfLines={1}>
@@ -226,17 +361,26 @@ export function BookListScreen({setScreen}: {setScreen: (screen: Screen) => void
                 {book.author || 'Đang cập nhật'}
               </Text>
               <Text style={styles.bookListMeta}>
-                ☆ {book.reviewScore || '4.9'}   ▣ {compact(book.viewCount || book.voteCount)}
+                ★{' '}
+                {book.reviewScore && Number(book.reviewScore) > 0
+                  ? Number(book.reviewScore).toFixed(1)
+                  : '4.9'}{' '}
+                <AppIcon name="book" size={12} color="#999" />{' '}
+                {book.chapterCount || 0}
               </Text>
             </View>
           </Pressable>
         ))}
+        {loadingMore ? (
+          <ActivityIndicator style={{marginVertical: 12}} />
+        ) : null}
       </ScrollView>
       {filterOpen ? (
         <FilterSheet
           filters={filters}
-          setFilters={setFilters}
+          setFilters={handleSubmitFilters}
           onClose={() => setFilterOpen(false)}
+          isLoading={isFiltering}
         />
       ) : null}
     </SafeAreaView>
@@ -247,43 +391,80 @@ function FilterSheet({
   filters,
   setFilters,
   onClose,
+  isLoading,
 }: {
   filters: FilterState;
   setFilters: (filters: FilterState) => void;
   onClose: () => void;
+  isLoading: boolean;
 }) {
   const [draft, setDraft] = useState(filters);
 
   function choose(key: keyof FilterState, value: string) {
-    setDraft(current => ({
-      ...current,
-      [key]: current[key] === value ? undefined : value,
-    }));
+    setDraft(current => {
+      const prev = current[key];
+      if (!prev) {
+        return {...current, [key]: value};
+      }
+      const parts = prev.split(',').filter(Boolean);
+      if (parts.includes(value)) {
+        const nextParts = parts.filter(p => p !== value);
+        let nextValue: string | undefined = nextParts.length
+          ? nextParts.join(',')
+          : undefined;
+        if (key === 'sort' && !nextValue) {
+          nextValue = '-new_chap_at';
+        }
+        return {
+          ...current,
+          [key]: nextValue,
+        } as FilterState;
+      } else {
+        return {
+          ...current,
+          [key]: [...parts, value].join(','),
+        };
+      }
+    });
   }
 
   return (
     <View style={styles.filterOverlay}>
-      <Pressable style={styles.filterScrim} onPress={onClose} />
+      <Pressable
+        style={styles.filterScrim}
+        onPress={isLoading ? undefined : onClose}
+      />
       <View style={styles.filterSheet}>
-        <ScrollView contentContainerStyle={styles.filterSheetContent}>
+        <ScrollView
+          contentContainerStyle={styles.filterSheetContent}
+          scrollEnabled={!isLoading}
+          showsVerticalScrollIndicator={false}>
           <FilterSection title="Sắp xếp">
             {sortOptions.map(([value, label]) => (
               <FilterChip
                 key={value}
                 label={label}
-                active={draft.sort === value}
-                onPress={() => setDraft(current => ({...current, sort: value}))}
+                active={
+                  draft.sort ? draft.sort.split(',').includes(value) : false
+                }
+                onPress={() => !isLoading && choose('sort', value)}
               />
             ))}
           </FilterSection>
           {filterSections.map(section => (
-            <FilterSection key={`${section.key}-${section.title}`} title={section.title}>
+            <FilterSection
+              key={`${section.key}-${section.title}`}
+              title={section.title}>
               {section.options.map(option => (
                 <FilterChip
                   key={option}
                   label={option}
-                  active={draft[section.key] === option}
-                  onPress={() => choose(section.key, option)}
+                  active={
+                    draft[section.key]
+                      ? draft[section.key]!.split(',').includes(option)
+                      : false
+                  }
+                  onPress={() => !isLoading && choose(section.key, option)}
                 />
               ))}
             </FilterSection>
@@ -291,12 +472,16 @@ function FilterSheet({
           <View style={styles.filterBottomSpacer} />
         </ScrollView>
         <Pressable
-          style={styles.filterSubmit}
+          style={[styles.filterSubmit, isLoading && {opacity: 0.7}]}
+          disabled={isLoading}
           onPress={() => {
             setFilters(draft);
-            onClose();
           }}>
-          <Text style={styles.filterSubmitText}>Gửi</Text>
+          {isLoading ? (
+            <ActivityIndicator color="#fff" size="small" />
+          ) : (
+            <Text style={styles.filterSubmitText}>Gửi</Text>
+          )}
         </Pressable>
       </View>
     </View>
@@ -331,49 +516,238 @@ function FilterChip({
     <Pressable
       style={[styles.filterChip, active && styles.filterChipActive]}
       onPress={onPress}>
-      <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+      <Text
+        style={[styles.filterChipText, active && styles.filterChipTextActive]}>
         {label}
       </Text>
-      {active ? (
-        <View style={styles.filterCheck}>
-          <AppIcon name="plus" size={17} />
-        </View>
-      ) : null}
     </Pressable>
   );
 }
 
+const genreMap: Record<string, string> = {
+  'Tiên Hiệp': '2',
+  'Huyền Huyễn': '3',
+  'Khoa Huyễn': '4',
+  'Võng Du': '5',
+  'Đô Thị': '6',
+  'Đồng Nhân': '7',
+  'Dã Sử': '8',
+  'Cạnh Kỹ': '9',
+  'Huyền Nghi': '11',
+  'Kiếm Hiệp': '12',
+  'Kỳ Ảo': '20',
+  'Light Novel': '22',
+  'Hiện Đại Ngôn Tình': '10',
+  'Huyền Huyễn Ngôn Tình': '13',
+  'Tiên Hiệp Kỳ Duyên': '14',
+  'Cổ Đại Ngôn Tình': '15',
+  'Huyền Nghi Thần Quái': '16',
+  'Khoa Huyễn Không Gian': '17',
+  'Lãng Mạn Thanh Xuân': '18',
+};
+
+const tagMap: Record<string, string> = {
+  // Character
+  'Điềm Đạm': '1',
+  'Nhiệt Huyết': '2',
+  'Vô Sỉ': '3',
+  'Thiết Huyết': '4',
+  'Nhẹ Nhàng': '5',
+  'Cơ Trí': '6',
+  'Lãnh Khốc': '7',
+  'Kiêu Ngạo': '8',
+  'Ngu Ngốc': '9',
+  'Giảo Hoạt': '10',
+
+  // World
+  'Đông Phương Huyền Huyễn': '11',
+  'Dị Thế Đại Lục': '12',
+  'Vương Triều Tranh Bá': '13',
+  'Cao Võ Thế Giới': '14',
+  'Tây Phương Kỳ Huyễn': '15',
+  'Hiện Đại Ma Pháp': '16',
+  'Hắc Ám Huyền Tưởng': '17',
+  'Hắc Ám Huyễn Tưởng': '17',
+  'Lịch Sử Thần Thoại': '18',
+  'Võ Hiệp Huyễn Tưởng': '19',
+  'Cổ Võ Tương Lai': '20',
+  'Tu Chân Văn Minh': '21',
+  'Huyền Tưởng Tu Tiên': '22',
+  'Huyễn Tưởng Tu Tiên': '22',
+  'Hiện Đại Tu Chân': '23',
+  'Thần Thoại Tu Chân': '24',
+  'Đô Thị Sinh Hoạt': '27',
+  'Đô Thị Dị Năng': '28',
+
+  // School
+  'Hệ Thống': '57',
+  'Lão Gia': '58',
+  'Bàn Thờ': '59',
+  'Tùy Thân': '60',
+  'Phàm Nhân': '61',
+  'Vô Địch': '62',
+  'Xuyên Qua': '63',
+  'Nữ Cường': '64',
+  'Khế Ước': '65',
+  'Trọng Sinh': '66',
+  'Hồng Lâu': '67',
+  'Học Viện': '68',
+  'Biến Thân': '69',
+  'Cổ Ngu': '70',
+  'Chuyển Thế': '71',
+  'Xuyên Sách': '72',
+  'Đần Xuyên': '73',
+  'Đàn Xuyên': '73',
+  'Phế Tài': '74',
+  'Dưỡng Thành': '75',
+  'Cơm Mềm': '76',
+  'Vô Hạn': '77',
+  'Mary Sue': '78',
+  'Cá Mặn': '79',
+  'Xây Dựng Thế Lực': '80',
+  'Xuyên Nhanh': '81',
+  'Nữ Phụ': '82',
+  'Vả Mặt': '83',
+  'Sảng Văn': '84',
+  'Xuyên Không': '85',
+  'Ngọt Sủng': '89',
+  'Ngự Thú': '90',
+  'Điền Viên': '91',
+  'Toàn Dân': '92',
+  'Mỹ Thực': '95',
+  'Phản Phái': '96',
+  'Sau Màn': '97',
+  'Thiên Tài': '98',
+};
+
+const genderMap: Record<string, string> = {
+  'Truyện nam': '1',
+  'Truyện nữ': '2',
+};
+
+const typeMap: Record<string, string> = {
+  'Chuyển ngữ': '1',
+  'Sáng tác': '2',
+};
+
+const statusMap: Record<string, string> = {
+  'Còn tiếp': '1',
+  'Hoàn thành': '2',
+  'Tạm dừng': '3',
+};
+
+const attributeMap: Record<string, string> = {
+  'Chọn lọc': 'picked',
+  'Chất lượng cao': 'quality',
+  'Miễn phí': 'free',
+  'Thu phí': 'vip',
+};
+
+const chapterMap: Record<string, string> = {
+  '< 300': '0,301',
+  '300-600': '300,601',
+  '600-1000': '600,1001',
+  '> 1000': '1000,20000',
+};
+
+const dateMap: Record<string, string> = {
+  'Trong 1 tuần': '7',
+  'Trong 1 tháng': '30',
+  'Trong 3 tháng': '90',
+  'Trong 1 năm': '365',
+};
+
 function buildApiFilters(filters: FilterState) {
   const apiFilters: Record<string, string | number | undefined> = {};
-  if (filters.gender === 'Truyện nam') {
-    apiFilters.sex = 1;
+
+  if (filters.gender) {
+    const ids = filters.gender
+      .split(',')
+      .map(name => genderMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.gender = ids.join(',');
+    }
   }
-  if (filters.gender === 'Truyện nữ') {
-    apiFilters.sex = 2;
+
+  if (filters.type) {
+    const ids = filters.type
+      .split(',')
+      .map(name => typeMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.kind = ids.join(',');
+    }
   }
-  if (filters.type === 'Chuyển ngữ') {
-    apiFilters.kind = 1;
-  }
-  if (filters.type === 'Sáng tác') {
-    apiFilters.kind = 2;
-  }
+
   if (filters.status) {
-    apiFilters.status = filters.status;
+    const ids = filters.status
+      .split(',')
+      .map(name => statusMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.status = ids.join(',');
+    }
   }
+
+  if (filters.attribute) {
+    const ids = filters.attribute
+      .split(',')
+      .map(name => attributeMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.type = ids.join(',');
+    }
+  }
+
+  if (filters.chapters) {
+    const ids = filters.chapters
+      .split(',')
+      .map(name => chapterMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.chapter = ids.join(',');
+    }
+  }
+
+  if (filters.published) {
+    const ids = filters.published
+      .split(',')
+      .map(name => dateMap[name])
+      .filter(Boolean);
+    if (ids.length > 0) {
+      apiFilters.date = ids.join(',');
+    }
+  }
+
+  // Genres
+  const selectedGenres: string[] = [];
   if (filters.genre) {
-    apiFilters.genre = filters.genre;
+    selectedGenres.push(...filters.genre.split(','));
   }
   if (filters.subGenre) {
-    apiFilters.tag = filters.subGenre;
+    selectedGenres.push(...filters.subGenre.split(','));
   }
+  const genreIds = selectedGenres.map(name => genreMap[name]).filter(Boolean);
+  if (genreIds.length > 0) {
+    apiFilters['genres.id'] = genreIds.join(',');
+  }
+
+  // Tags
+  const selectedTags: string[] = [];
   if (filters.character) {
-    apiFilters.character = filters.character;
+    selectedTags.push(...filters.character.split(','));
   }
   if (filters.world) {
-    apiFilters.world = filters.world;
+    selectedTags.push(...filters.world.split(','));
   }
   if (filters.school) {
-    apiFilters.school = filters.school;
+    selectedTags.push(...filters.school.split(','));
   }
+  const tagIds = selectedTags.map(name => tagMap[name]).filter(Boolean);
+  if (tagIds.length > 0) {
+    apiFilters['tags.id'] = tagIds.join(',');
+  }
+
   return apiFilters;
 }

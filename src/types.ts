@@ -23,6 +23,9 @@ export type Book = {
   reviewScore?: string;
   ratingCount?: number;
   following?: boolean;
+  currentChapterId?: string;
+  currentChapterIndex?: number;
+  latestChapterIndex?: number;
 };
 
 export type Chapter = {
@@ -129,6 +132,8 @@ export type LoginSession = {
 export type ReadingProgress = {
   bookId: string;
   chapterId: string;
+  chapterIndex?: number;
+  chapterTitle?: string;
   scrollOffset: number;
   updatedAt: string;
 };
@@ -157,8 +162,9 @@ export type ReaderSettings = {
 
 export type Screen =
   | {name: 'explore'}
-  | {name: 'bookList'}
-  | {name: 'detail'; bookId: string}
+  | {name: 'search'}
+  | {name: 'bookList'; sort?: string; title?: string}
+  | {name: 'detail'; bookId: string; backScreen?: Screen}
   | {name: 'reader'; bookId: string; chapterId: string}
   | {name: 'comments'; bookId: string; chapterId?: string}
   | {name: 'addReview'; bookId: string}

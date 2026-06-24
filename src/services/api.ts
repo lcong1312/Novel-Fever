@@ -9,6 +9,7 @@ import type {
   LoginSession,
   Mission,
   NotificationItem,
+  ReadingProgress,
   Review,
   Ticket,
   Transaction,
@@ -20,6 +21,8 @@ type ApiPayload<T> = {
   data?: T;
   books?: T;
   chapters?: T;
+  bookmarks?: T;
+  readings?: T;
   comments?: T;
   reviews?: T;
   tasks?: T;
@@ -150,11 +153,11 @@ function imageFrom(raw: RawRecord) {
 }
 
 function payloadList<T>(payload: ApiPayload<T[]>, key?: keyof ApiPayload<T[]>) {
-  if (Array.isArray(payload.data)) {
-    return payload.data;
-  }
   if (key && Array.isArray(payload[key])) {
     return payload[key] as T[];
+  }
+  if (Array.isArray(payload.data)) {
+    return payload.data;
   }
   return [];
 }
@@ -173,11 +176,50 @@ export function normalizeBook(raw: RawRecord): Book {
     .map(item => text((item as RawRecord).name) || text(item))
     .filter(Boolean) as string[];
 
+  const currentChapterId =
+    text(raw.chapter_id) ||
+    text(raw.current_chapter_id) ||
+    text(raw.currentChapterId) ||
+    text(raw.bookmarked_chapter_id) ||
+    text(raw.bookmarkedChapterId) ||
+    text(source.chapter_id) ||
+    text(source.current_chapter_id) ||
+    text(source.currentChapterId) ||
+    text(source.bookmarked_chapter_id) ||
+    text(source.bookmarkedChapterId);
+  const currentChapterIndex =
+    Number(
+      raw.chapter_index ||
+        raw.current_chapter_index ||
+        raw.currentChapterIndex ||
+        raw.bookmarked_chapter_index ||
+        raw.bookmarkedChapterIndex ||
+        source.chapter_index ||
+        source.current_chapter_index ||
+        source.currentChapterIndex ||
+        source.bookmarked_chapter_index ||
+        source.bookmarkedChapterIndex,
+    ) || undefined;
+  const latestChapterIndex =
+    Number(
+      source.latest_index ||
+        source.latestChapter ||
+        source.latest_chapter ||
+        source.chapter_count ||
+        source.chapters_count ||
+        raw.latest_index ||
+        raw.latestChapter ||
+        raw.latest_chapter,
+    ) || undefined;
+
   return {
     id:
-      text(source.id) ||
+      (raw.book && typeof raw.book === 'object'
+        ? text((raw.book as RawRecord).id)
+        : undefined) ||
       text(raw.topboxable_id) ||
       text(raw.book_id) ||
+      text(source.id) ||
       `${Date.now()}`,
     slug: text(source.slug),
     title:
@@ -219,12 +261,18 @@ export function normalizeBook(raw: RawRecord): Book {
     updatedAt: text(source.new_chap_at) || text(source.updated_at),
     viewCount: Number(source.view_count) || undefined,
     voteCount: Number(source.vote_count) || undefined,
-    commentCount: Number(source.comment_count || source.comments_count) || undefined,
-    reviewCount: Number(source.review_count || source.reviews_count) || undefined,
+    commentCount:
+      Number(source.comment_count || source.comments_count) || undefined,
+    reviewCount:
+      Number(source.review_count || source.reviews_count) || undefined,
     wordCount: Number(source.word_count || source.words_count) || undefined,
     reviewScore: text(source.review_score),
-    ratingCount: Number(source.rating_count || source.reviews_count) || undefined,
+    ratingCount:
+      Number(source.rating_count || source.reviews_count) || undefined,
     following: Boolean(source.following || source.subscription_status),
+    currentChapterId,
+    currentChapterIndex,
+    latestChapterIndex,
   };
 }
 
@@ -237,7 +285,9 @@ export function normalizeChapter(
     id: text(raw.id) || text(raw.chapter_id) || `${bookId}-${index + 1}`,
     bookId,
     title: text(raw.name) || text(raw.title) || `Chương ${index + 1}`,
-    index: Number(raw.index || raw.latest_index || raw.order || raw.number) || index + 1,
+    index:
+      Number(raw.index || raw.latest_index || raw.order || raw.number) ||
+      index + 1,
     createdAt: text(raw.created_at) || text(raw.published_at),
     price: Number(raw.price) || undefined,
     status: text(raw.status),
@@ -264,7 +314,8 @@ function normalizeUser(raw: RawRecord): User {
 }
 
 function normalizeComment(raw: RawRecord): Comment {
-  const user = raw.user && typeof raw.user === 'object' ? (raw.user as RawRecord) : {};
+  const user =
+    raw.user && typeof raw.user === 'object' ? (raw.user as RawRecord) : {};
   return {
     id: text(raw.id) || `${Date.now()}`,
     body: text(raw.body) || text(raw.content) || text(raw.comment) || '',
@@ -274,7 +325,8 @@ function normalizeComment(raw: RawRecord): Comment {
 }
 
 function normalizeReview(raw: RawRecord): Review {
-  const user = raw.user && typeof raw.user === 'object' ? (raw.user as RawRecord) : {};
+  const user =
+    raw.user && typeof raw.user === 'object' ? (raw.user as RawRecord) : {};
   return {
     id: text(raw.id) || `${Date.now()}`,
     body: text(raw.body) || text(raw.content) || text(raw.review) || '',
@@ -361,34 +413,54 @@ async function requestJson<T>(
   query: Record<string, string | number | undefined> = {},
   options: RequestOptions = {},
 ) {
-  const response = await fetch(buildApiUrl(path, query), {
-    method: options.method || 'GET',
-    headers: {
-      ...API_CONFIG.headers,
-      ...(options.body ? {'Content-Type': 'application/json'} : {}),
-      ...(options.token ? {Authorization: `Bearer ${options.token}`} : {}),
-    },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const payload = (await response
-    .json()
-    .catch(() => null)) as ApiPayload<T> | null;
-  if (!response.ok || payload?.success === false) {
-    throw new Error(
-      payload?.message || `NovelFever API error ${response.status}`,
-    );
+  try {
+    const response = await fetch(buildApiUrl(path, query), {
+      method: options.method || 'GET',
+      headers: {
+        ...API_CONFIG.headers,
+        ...(options.body ? {'Content-Type': 'application/json'} : {}),
+        ...(options.token ? {Authorization: `Bearer ${options.token}`} : {}),
+      },
+      body: options.body ? JSON.stringify(options.body) : undefined,
+    });
+    const payload = (await response
+      .json()
+      .catch(() => null)) as ApiPayload<T> | null;
+    if (!response.ok || payload?.success === false) {
+      const errorMsg =
+        payload?.message || `NovelFever API error ${response.status}`;
+      console.error(
+        `HTTP Error: ${response.status} - ${errorMsg} at ${response.url}`,
+      );
+      throw new Error(errorMsg);
+    }
+    if (!payload) {
+      const errorMsg = 'NovelFever API returned an empty response.';
+      console.error(
+        `HTTP Error: ${response.status} - ${errorMsg} at ${response.url}`,
+      );
+      throw new Error(errorMsg);
+    }
+    return payload;
+  } catch (e) {
+    if (
+      !(
+        e instanceof Error &&
+        (e.message.startsWith('NovelFever API error') ||
+          e.message.includes('returned an empty response'))
+      )
+    ) {
+      console.error(
+        `HTTP Error: ${
+          e instanceof Error ? e.message : String(e)
+        } at ${buildApiUrl(path, query)}`,
+      );
+    }
+    throw e;
   }
-  if (!payload) {
-    throw new Error('NovelFever API returned an empty response.');
-  }
-  return payload;
 }
 
-async function postFile<T>(
-  path: string,
-  formData: FormData,
-  token?: string,
-) {
+async function postFile<T>(path: string, formData: FormData, token?: string) {
   const response = await fetch(buildApiUrl(path, {}), {
     method: 'POST',
     headers: {
@@ -401,7 +473,9 @@ async function postFile<T>(
     .json()
     .catch(() => null)) as ApiPayload<T> | null;
   if (!response.ok || payload?.success === false) {
-    throw new Error(payload?.message || `NovelFever upload error ${response.status}`);
+    throw new Error(
+      payload?.message || `NovelFever upload error ${response.status}`,
+    );
   }
   if (!payload) {
     throw new Error('NovelFever API returned an empty upload response.');
@@ -444,9 +518,9 @@ export async function findBooks({
 export async function listBooks() {
   try {
     const {books} = await findBooks();
-    return books.length ? books : [demoBook];
+    return books;
   } catch {
-    return [demoBook];
+    return [];
   }
 }
 
@@ -459,13 +533,11 @@ export async function searchBooks(keyword: string) {
     const {books} = await findBooks({filters: {keyword: trimmed}});
     return books.length ? books : [];
   } catch {
-    return [demoBook].filter(book =>
-      book.title.toLowerCase().includes(trimmed.toLowerCase()),
-    );
+    return [];
   }
 }
 
-export async function getTopBoxes({kind = 1, limit = 8} = {}) {
+export async function getTopBoxes({kind = 1, limit = 10} = {}) {
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.topboxes, {
     'filter[topboxable.kind]': kind,
     limit,
@@ -477,18 +549,32 @@ export async function getRankings({
   gender = 1,
   kind = 1,
   type = 'view',
-  limit = 8,
+  limit = 10,
+  page = 1,
 } = {}) {
+  let apiType = type;
+  if (type === 'views') {
+    apiType = 'view';
+  } else if (type === 'votes') {
+    apiType = 'vote';
+  } else if (type === 'likes' || type === 'like') {
+    apiType = 'gift';
+  }
+
   const now = new Date();
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.ranking, {
     gender,
     kind,
-    type,
+    type: apiType,
     year: now.getFullYear(),
     month: now.getMonth() + 1,
     limit,
+    page,
   });
-  return (payload.data || []).map(normalizeBook);
+  return {
+    books: (payload.data || []).map(normalizeBook),
+    pagination: payload.pagination,
+  };
 }
 
 export async function login(email: string, password: string) {
@@ -514,7 +600,10 @@ export async function refreshAuth(refreshToken: string) {
   return {
     token: text(data.token) || text(data.access_token),
     refreshToken: text(data.refresh_token),
-    user: data.user && typeof data.user === 'object' ? normalizeUser(data.user as RawRecord) : undefined,
+    user:
+      data.user && typeof data.user === 'object'
+        ? normalizeUser(data.user as RawRecord)
+        : undefined,
   };
 }
 
@@ -652,8 +741,46 @@ export async function getTags() {
 }
 
 export async function getBookmarks(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.bookmarks, {}, {token});
-  return payloadList(payload, 'books').map(normalizeBook);
+  const books: Book[] = [];
+  const seenBookIds = new Set<string>();
+  let page = 1;
+
+  while (page <= 100) {
+    const payload = await requestJson<RawRecord[]>(
+      API_ENDPOINTS.bookmarks,
+      {page, limit: 30},
+      {token},
+    );
+    const bookmarks = payloadList(payload, 'bookmarks');
+    const records = bookmarks.length
+      ? bookmarks
+      : payloadList(payload, 'books');
+
+    records.forEach(item => {
+      const book = {
+        ...normalizeBook(item),
+        isFavorite: true,
+        following: true,
+      };
+      if (!seenBookIds.has(book.id)) {
+        seenBookIds.add(book.id);
+        books.push(book);
+      }
+    });
+
+    const current = payload.pagination?.current || page;
+    const next = payload.pagination?.next;
+    const last = payload.pagination?.last;
+    if (next) {
+      page = next;
+    } else if (last && current < last) {
+      page = current + 1;
+    } else {
+      break;
+    }
+  }
+
+  return books;
 }
 
 export async function addBookmark(bookId: string, token?: string) {
@@ -667,13 +794,101 @@ export async function addBookmark(bookId: string, token?: string) {
 export async function removeBookmark(bookId: string, token?: string) {
   return requestJson<RawRecord>(
     API_ENDPOINTS.bookmarks,
-    {book_id: bookId},
-    {method: 'DELETE', token},
+    {},
+    {method: 'DELETE', token, body: {book_id: bookId}},
   );
 }
 
 export async function getReadings(token?: string) {
   return requestJson<RawRecord[]>(API_ENDPOINTS.readings, {}, {token});
+}
+
+function normalizeReadingEntry(item: RawRecord) {
+  const book = normalizeBook(item);
+  const rawBook =
+    item.book && typeof item.book === 'object'
+      ? (item.book as RawRecord)
+      : item;
+  const chapterId =
+    text(item.chapter_id) ||
+    text(item.current_chapter_id) ||
+    text(item.currentChapterId) ||
+    text(item.bookmarked_chapter_id) ||
+    text(item.bookmarkedChapterId) ||
+    text(rawBook.chapter_id) ||
+    text(rawBook.current_chapter_id) ||
+    text(rawBook.currentChapterId) ||
+    text(rawBook.bookmarked_chapter_id) ||
+    text(rawBook.bookmarkedChapterId);
+  const chapterIndex =
+    Number(
+      item.chapter_index ||
+        item.current_chapter_index ||
+        item.currentChapterIndex ||
+        item.bookmarked_chapter_index ||
+        item.bookmarkedChapterIndex ||
+        rawBook.chapter_index ||
+        rawBook.current_chapter_index ||
+        rawBook.currentChapterIndex ||
+        rawBook.bookmarked_chapter_index ||
+        rawBook.bookmarkedChapterIndex,
+    ) || undefined;
+  return {
+    book,
+    progress: chapterId
+      ? ({
+          bookId: book.id,
+          chapterId,
+          chapterIndex,
+          scrollOffset: Number(item.scroll_percent || item.scroll_offset) || 0,
+          updatedAt:
+            text(item.updated_at) ||
+            text(item.last_reading_time) ||
+            new Date().toISOString(),
+        } as ReadingProgress)
+      : undefined,
+  };
+}
+
+export async function getReadingEntries(token?: string) {
+  const entries: ReturnType<typeof normalizeReadingEntry>[] = [];
+  const seenBookIds = new Set<string>();
+  let page = 1;
+
+  while (page <= 100) {
+    const payload = await requestJson<RawRecord[]>(
+      API_ENDPOINTS.readings,
+      {page, limit: 30},
+      {token},
+    );
+    const readings = payloadList(payload, 'readings');
+    const records = readings.length ? readings : payloadList(payload, 'books');
+
+    records.forEach(item => {
+      const entry = normalizeReadingEntry(item);
+      if (!seenBookIds.has(entry.book.id)) {
+        seenBookIds.add(entry.book.id);
+        entries.push(entry);
+      }
+    });
+
+    const current = payload.pagination?.current || page;
+    const next = payload.pagination?.next;
+    const last = payload.pagination?.last;
+    if (next) {
+      page = next;
+    } else if (last && current < last) {
+      page = current + 1;
+    } else {
+      break;
+    }
+  }
+
+  return entries;
+}
+
+export async function getReadingBooks(token?: string) {
+  return (await getReadingEntries(token)).map(item => item.book);
 }
 
 export async function syncReading({
@@ -693,16 +908,33 @@ export async function syncReading({
     {
       method: 'POST',
       token,
-      body: {book_id: bookId, chapter_id: chapterId, scroll_percent: scrollOffset},
+      body: {
+        book_id: bookId,
+        chapter_id: chapterId,
+        scroll_percent: scrollOffset,
+      },
     },
   );
 }
 
-export async function getComments(bookId: string, limit = 20, chapterId?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.comments, {
-    ...(chapterId ? {chapter_id: chapterId} : {book_id: bookId}),
+export async function getComments(
+  bookId: string,
+  limit = 20,
+  chapterId?: string,
+) {
+  const query: Record<string, string | number | undefined> = {
     limit,
-  });
+  };
+  if (chapterId) {
+    query.chapter_id = chapterId;
+    query['filter[object_id]'] = chapterId;
+    query['filter[object_type]'] = 'Chapter';
+  } else {
+    query.book_id = bookId;
+    query['filter[object_id]'] = bookId;
+    query['filter[object_type]'] = 'Book';
+  }
+  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.comments, query);
   return payloadList(payload, 'comments').map(normalizeComment);
 }
 
@@ -723,7 +955,13 @@ export async function postComment({
     {
       method: 'POST',
       token,
-      body: {book_id: bookId, chapter_id: chapterId, content: body},
+      body: {
+        book_id: bookId,
+        chapter_id: chapterId,
+        content: body,
+        object_id: chapterId || bookId,
+        object_type: chapterId ? 'Chapter' : 'Book',
+      },
     },
   );
   return normalizeComment((payload.data || {}) as RawRecord);
@@ -797,11 +1035,19 @@ export async function unfollowBook(bookId: string, token?: string) {
   );
 }
 
-export async function voteBook(bookId: string, token?: string, ballotsCount = 1) {
+export async function voteBook(
+  bookId: string,
+  token?: string,
+  ballotsCount = 1,
+) {
   return requestJson<RawRecord>(
     API_ENDPOINTS.votes,
     {},
-    {method: 'POST', token, body: {book_id: bookId, ballots_count: ballotsCount}},
+    {
+      method: 'POST',
+      token,
+      body: {book_id: bookId, ballots_count: ballotsCount},
+    },
   );
 }
 
@@ -879,7 +1125,11 @@ export async function donateGift({
   return requestJson<RawRecord>(
     API_ENDPOINTS.donate,
     {},
-    {method: 'POST', token, body: {book_id: bookId, gift_type: gift, amount: quantity}},
+    {
+      method: 'POST',
+      token,
+      body: {book_id: bookId, gift_type: gift, amount: quantity},
+    },
   );
 }
 
@@ -897,7 +1147,11 @@ export async function submitRating({
   return requestJson<RawRecord>(
     API_ENDPOINTS.ratings,
     {},
-    {method: 'POST', token, body: {book_id: bookId, chapter_id: chapterId, rate: score}},
+    {
+      method: 'POST',
+      token,
+      body: {book_id: bookId, chapter_id: chapterId, rate: score},
+    },
   );
 }
 
@@ -915,12 +1169,20 @@ export async function reportContent({
   return requestJson<RawRecord>(
     API_ENDPOINTS.reports,
     {},
-    {method: 'POST', token, body: {book_id: bookId, chapter_id: chapterId, reason}},
+    {
+      method: 'POST',
+      token,
+      body: {book_id: bookId, chapter_id: chapterId, reason},
+    },
   );
 }
 
 export async function getMissions(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.missions, {}, {token});
+  const payload = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.missions,
+    {},
+    {token},
+  );
   return payloadList(payload, 'tasks').map(normalizeMission);
 }
 
@@ -933,17 +1195,29 @@ export async function claimTask(taskId: string, token?: string) {
 }
 
 export async function getNotifications(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.notifications, {}, {token});
+  const payload = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.notifications,
+    {},
+    {token},
+  );
   return (payload.data || []).map(normalizeNotification);
 }
 
 export async function getTransactions(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.transactions, {}, {token});
+  const payload = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.transactions,
+    {},
+    {token},
+  );
   return payloadList(payload, 'transactions').map(normalizeTransaction);
 }
 
 export async function getLoginSessions(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.loginSessions, {}, {token});
+  const payload = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.loginSessions,
+    {},
+    {token},
+  );
   return payloadList(payload, 'devices').map(normalizeLoginSession);
 }
 
@@ -956,7 +1230,11 @@ export async function deleteLoginSession(deviceId: string, token?: string) {
 }
 
 export async function getTickets(token?: string) {
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.tickets, {}, {token});
+  const payload = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.tickets,
+    {},
+    {token},
+  );
   return payloadList(payload, 'tickets').map(normalizeTicket);
 }
 
@@ -1018,7 +1296,10 @@ export async function redeemReward(code: string, token?: string) {
   );
 }
 
-export async function updateUserSettings(settings: Record<string, unknown>, token?: string) {
+export async function updateUserSettings(
+  settings: Record<string, unknown>,
+  token?: string,
+) {
   return requestJson<RawRecord>(
     API_ENDPOINTS.userSettings,
     {},
@@ -1047,13 +1328,18 @@ export async function impersonateUser(userId: string, token?: string) {
   );
 }
 
-export async function getChapter(bookId: string, chapterId: string) {
+export async function getChapter(
+  bookId: string,
+  chapterId: string,
+  token?: string,
+) {
   if (bookId === demoBook.id || chapterId === demoChapter.id) {
     return demoChapter;
   }
   const payload = await requestJson<RawRecord>(
-    API_ENDPOINTS.chapterDetail,
-    {book_slug: bookId, chapter_id: chapterId},
+    `/chapters/${encodeURIComponent(chapterId)}`,
+    {},
+    {token},
   );
   const chapter = normalizeChapter(payload.data || {}, bookId);
   if (chapter.encryptedContent) {

@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {demoBook, demoChapter} from '../data/demo';
-import type {Book, Chapter, ReaderSettings, ReadingProgress, User} from '../types';
+import type {
+  Book,
+  Chapter,
+  ReaderSettings,
+  ReadingProgress,
+  User,
+} from '../types';
 
 const KEYS = {
   books: 'novelfever.books',
@@ -10,7 +15,12 @@ const KEYS = {
   authToken: 'novelfever.authToken',
   currentUser: 'novelfever.currentUser',
   librarySettings: 'novelfever.librarySettings',
+  librarySyncPending: 'novelfever.librarySyncPending',
+  librarySyncedUserId: 'novelfever.librarySyncedUserId',
 };
+
+const LEGACY_DEMO_BOOK_ID = 'demo-ly-gia';
+const LEGACY_DEMO_CHAPTER_ID = '25251675';
 
 export const defaultSettings: ReaderSettings = {
   fontSize: 18,
@@ -31,25 +41,88 @@ async function setMap<T>(key: string, value: Record<string, T>) {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
 
-export async function seedDemo() {
-  const books = await getMap<Book>(KEYS.books);
-  const chapters = await getMap<Chapter>(KEYS.chapters);
-  if (!books[demoBook.id]) {
-    books[demoBook.id] = {...demoBook, isFavorite: true};
-    chapters[demoChapter.id] = {
-      ...demoChapter,
-      downloadedAt: new Date().toISOString(),
-    };
-    await Promise.all([
-      setMap(KEYS.books, books),
-      setMap(KEYS.chapters, chapters),
-    ]);
+export async function removeLegacyDemoData() {
+  const [books, chapters, progress] = await Promise.all([
+    getMap<Book>(KEYS.books),
+    getMap<Chapter>(KEYS.chapters),
+    getMap<ReadingProgress>(KEYS.progress),
+  ]);
+
+  delete books[LEGACY_DEMO_BOOK_ID];
+  delete chapters[LEGACY_DEMO_CHAPTER_ID];
+  delete progress[LEGACY_DEMO_BOOK_ID];
+
+  await Promise.all([
+    setMap(KEYS.books, books),
+    setMap(KEYS.chapters, chapters),
+    setMap(KEYS.progress, progress),
+  ]);
+}
+
+export async function markLibrarySyncPending() {
+  await AsyncStorage.setItem(KEYS.librarySyncPending, '1');
+}
+
+export async function clearLibrarySyncPending() {
+  await AsyncStorage.removeItem(KEYS.librarySyncPending);
+}
+
+export async function markLibrarySyncedForCurrentUser() {
+  const user = await getCurrentUser();
+  if (user?.id) {
+    await AsyncStorage.setItem(KEYS.librarySyncedUserId, user.id);
   }
+}
+
+export async function hasPendingLibrarySync() {
+  const [pending, user, syncedUserId, favorites, progress] = await Promise.all([
+    AsyncStorage.getItem(KEYS.librarySyncPending),
+    getCurrentUser(),
+    AsyncStorage.getItem(KEYS.librarySyncedUserId),
+    getFavoriteBooks(),
+    getAllProgress(),
+  ]);
+  if (pending === '1') {
+    return true;
+  }
+  return Boolean(
+    user?.id &&
+      syncedUserId !== user.id &&
+      (favorites.length || progress.length),
+  );
+}
+
+export async function clearLocalLibraryData() {
+  await Promise.all([
+    setMap<Book>(KEYS.books, {}),
+    setMap<ReadingProgress>(KEYS.progress, {}),
+    clearLibrarySyncPending(),
+  ]);
 }
 
 export async function saveBook(book: Book) {
   const books = await getMap<Book>(KEYS.books);
-  books[book.id] = book;
+  const current = books[book.id];
+  books[book.id] = {
+    ...current,
+    ...book,
+    isFavorite: book.isFavorite ?? current?.isFavorite,
+    following: book.following ?? current?.following,
+  };
+  await setMap(KEYS.books, books);
+}
+
+export async function saveBooks(nextBooks: Book[]) {
+  const books = await getMap<Book>(KEYS.books);
+  nextBooks.forEach(book => {
+    const current = books[book.id];
+    books[book.id] = {
+      ...current,
+      ...book,
+      isFavorite: book.isFavorite ?? current?.isFavorite,
+      following: book.following ?? current?.following,
+    };
+  });
   await setMap(KEYS.books, books);
 }
 
@@ -68,9 +141,39 @@ export async function removeBook(bookId: string) {
   await setMap(KEYS.books, books);
 }
 
+export async function removeFavoriteBook(bookId: string) {
+  const books = await getMap<Book>(KEYS.books);
+  if (books[bookId]) {
+    books[bookId] = {...books[bookId], isFavorite: false, following: false};
+    await setMap(KEYS.books, books);
+  }
+}
+
 export async function saveChapter(chapter: Chapter) {
   const chapters = await getMap<Chapter>(KEYS.chapters);
-  chapters[chapter.id] = chapter;
+  const current = chapters[chapter.id];
+  chapters[chapter.id] = {
+    ...current,
+    ...chapter,
+    content: chapter.content ?? current?.content,
+    encryptedContent: chapter.encryptedContent ?? current?.encryptedContent,
+    downloadedAt: chapter.downloadedAt ?? current?.downloadedAt,
+  };
+  await setMap(KEYS.chapters, chapters);
+}
+
+export async function saveChapters(nextChapters: Chapter[]) {
+  const chapters = await getMap<Chapter>(KEYS.chapters);
+  nextChapters.forEach(chapter => {
+    const current = chapters[chapter.id];
+    chapters[chapter.id] = {
+      ...current,
+      ...chapter,
+      content: chapter.content ?? current?.content,
+      encryptedContent: chapter.encryptedContent ?? current?.encryptedContent,
+      downloadedAt: chapter.downloadedAt ?? current?.downloadedAt,
+    };
+  });
   await setMap(KEYS.chapters, chapters);
 }
 
@@ -79,11 +182,16 @@ export async function getOfflineBooks() {
 }
 
 export async function getFavoriteBooks() {
-  return (await getOfflineBooks()).filter(book => book.isFavorite);
+  return (await getOfflineBooks()).filter(
+    book => book.isFavorite || book.following,
+  );
 }
 
 export async function getHistoryBooks() {
-  const [books, progress] = await Promise.all([getOfflineBooks(), getAllProgress()]);
+  const [books, progress] = await Promise.all([
+    getOfflineBooks(),
+    getAllProgress(),
+  ]);
   const progressByBook = new Map(progress.map(item => [item.bookId, item]));
   return books
     .filter(book => progressByBook.has(book.id))
@@ -113,6 +221,12 @@ export async function deleteOfflineChapter(chapterId: string) {
 export async function saveProgress(progress: ReadingProgress) {
   const all = await getMap<ReadingProgress>(KEYS.progress);
   all[progress.bookId] = progress;
+  await setMap(KEYS.progress, all);
+}
+
+export async function removeProgress(bookId: string) {
+  const all = await getMap<ReadingProgress>(KEYS.progress);
+  delete all[bookId];
   await setMap(KEYS.progress, all);
 }
 

@@ -1,5 +1,12 @@
 import React, {useEffect, useState} from 'react';
-import {Image, Pressable, SafeAreaView, ScrollView, Text, View} from 'react-native';
+import {
+  Image,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import {getProfile} from '../services/api';
 import {clearSession, getAuthToken, getCurrentUser} from '../services/storage';
 import type {Screen, User} from '../types';
@@ -7,7 +14,11 @@ import {APP_ICON, BottomNav} from './common';
 import {LoginScreen} from './LoginScreen';
 import {styles} from './styles';
 
-export function ProfileScreen({setScreen}: {setScreen: (screen: Screen) => void}) {
+export function ProfileScreen({
+  setScreen,
+}: {
+  setScreen: (screen: Screen) => void;
+}) {
   const [user, setUser] = useState<User>();
   const [checked, setChecked] = useState(false);
 
@@ -21,7 +32,11 @@ export function ProfileScreen({setScreen}: {setScreen: (screen: Screen) => void}
         setUser(cached);
       }
       if (token) {
-        getProfile(token).then(setUser).catch(() => undefined);
+        getProfile(token)
+          .then(setUser)
+          .catch(err => {
+            console.error('Refresh profile error:', err);
+          });
       }
       setChecked(true);
     });
@@ -67,10 +82,15 @@ export function ProfileScreen({setScreen}: {setScreen: (screen: Screen) => void}
 
   return (
     <SafeAreaView style={styles.app}>
-      <ScrollView contentContainerStyle={styles.profileScreen}>
+      <ScrollView
+        contentContainerStyle={styles.profileScreen}
+        showsVerticalScrollIndicator={false}>
         <Text style={styles.profilePageTitle}>Tài khoản</Text>
         <View style={styles.profileHeader}>
-          <Image source={user.avatar ? {uri: user.avatar} : APP_ICON} style={styles.profileAvatar} />
+          <Image
+            source={user.avatar ? {uri: user.avatar} : APP_ICON}
+            style={styles.profileAvatar}
+          />
           <View style={styles.profileHeaderText}>
             <Text style={styles.profileName}>{user.name}</Text>
             <Text style={styles.profileMeta}>
@@ -79,15 +99,21 @@ export function ProfileScreen({setScreen}: {setScreen: (screen: Screen) => void}
           </View>
         </View>
         <View style={styles.profileBalanceRow}>
-          <Pressable style={styles.profileBalanceItem} onPress={() => setScreen({name: 'balance'})}>
+          <Pressable
+            style={styles.profileBalanceItem}
+            onPress={() => setScreen({name: 'balance'})}>
             <Text style={styles.profileBalanceLabel}>Xu</Text>
             <Text style={styles.profileBalanceValue}>{user.tokens || 0}</Text>
           </Pressable>
-          <Pressable style={styles.profileBalanceItem} onPress={() => setScreen({name: 'redeem'})}>
+          <Pressable
+            style={styles.profileBalanceItem}
+            onPress={() => setScreen({name: 'redeem'})}>
             <Text style={styles.profileBalanceLabel}>Điểm tích lũy</Text>
             <Text style={styles.profileBalanceValue}>{user.score || 0}</Text>
           </Pressable>
-          <Pressable style={styles.profileBalanceItem} onPress={() => setScreen({name: 'ballot'})}>
+          <Pressable
+            style={styles.profileBalanceItem}
+            onPress={() => setScreen({name: 'ballot'})}>
             <Text style={styles.profileBalanceLabel}>Phiếu Vote</Text>
             <Text style={styles.profileBalanceValue}>{user.ballot || 0}</Text>
           </Pressable>

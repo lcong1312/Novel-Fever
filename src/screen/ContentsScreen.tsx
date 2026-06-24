@@ -1,5 +1,12 @@
 import React, {useEffect, useMemo, useState} from 'react';
-import {ActivityIndicator, Pressable, SafeAreaView, ScrollView, Text, View} from 'react-native';
+import {
+  ActivityIndicator,
+  Pressable,
+  SafeAreaView,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import {getChapters} from '../services/api';
 import type {Chapter, Screen} from '../types';
 import {TopAction} from './common';
@@ -28,8 +35,13 @@ export function ContentsScreen({
         }
       })
       .catch(err => {
+        console.error('Error loading chapters:', err);
         if (alive) {
-          setMessage(err instanceof Error ? err.message : 'Không tải được chương truyện.');
+          setMessage(
+            err instanceof Error
+              ? err.message
+              : 'Không tải được chương truyện.',
+          );
         }
       })
       .finally(() => alive && setLoading(false));
@@ -39,21 +51,33 @@ export function ContentsScreen({
   }, [bookId]);
 
   const sorted = useMemo(
-    () => [...chapters].sort((a, b) => (ascending ? a.index - b.index : b.index - a.index)),
+    () =>
+      [...chapters].sort((a, b) =>
+        ascending ? a.index - b.index : b.index - a.index,
+      ),
     [ascending, chapters],
   );
 
   return (
     <SafeAreaView style={styles.app}>
       <View style={styles.contentTop}>
-        <TopAction icon="close" onPress={() => setScreen({name: 'detail', bookId})} />
+        <TopAction
+          icon="close"
+          onPress={() => setScreen({name: 'detail', bookId})}
+        />
         <Text style={styles.contentTitle}>Danh sách chương</Text>
         <View style={styles.topAction} />
       </View>
       <View style={styles.contentHead}>
-        <Text style={styles.contentCount}>Tổng số: {chapters.length} chương</Text>
-        <Pressable style={styles.contentSort} onPress={() => setAscending(value => !value)}>
-          <Text style={styles.contentSortText}>{ascending ? 'Cũ nhất ↑' : 'Mới nhất ↓'}</Text>
+        <Text style={styles.contentCount}>
+          Tổng số: {chapters.length} chương
+        </Text>
+        <Pressable
+          style={styles.contentSort}
+          onPress={() => setAscending(value => !value)}>
+          <Text style={styles.contentSortText}>
+            {ascending ? 'Cũ nhất ↑' : 'Mới nhất ↓'}
+          </Text>
         </Pressable>
       </View>
       {loading ? <ActivityIndicator style={styles.loading} /> : null}
@@ -61,21 +85,28 @@ export function ContentsScreen({
       {!loading && !message && sorted.length === 0 ? (
         <Text style={styles.contentMessage}>Không có chương truyện</Text>
       ) : null}
-      <ScrollView contentContainerStyle={styles.contentList}>
+      <ScrollView
+        contentContainerStyle={styles.contentList}
+        showsVerticalScrollIndicator={false}>
         {sorted.map(chapter => (
           <Pressable
             key={chapter.id}
             style={styles.contentRow}
-            onPress={() => setScreen({name: 'reader', bookId, chapterId: chapter.id})}>
+            onPress={() =>
+              setScreen({name: 'reader', bookId, chapterId: chapter.id})
+            }>
             <View style={styles.contentRowText}>
               <Text style={styles.contentChapterTitle} numberOfLines={1}>
                 {chapter.title}
               </Text>
               {chapter.createdAt ? (
-                <Text style={styles.contentDate}>{chapter.createdAt.slice(0, 16).replace('T', ' ')}</Text>
+                <Text style={styles.contentDate}>
+                  {chapter.createdAt.slice(0, 16).replace('T', ' ')}
+                </Text>
               ) : null}
             </View>
-            <Text style={chapter.price ? styles.contentLocked : styles.contentOpen}>
+            <Text
+              style={chapter.price ? styles.contentLocked : styles.contentOpen}>
               {chapter.price ? `${chapter.price} xu  🔒` : 'Mở'}
             </Text>
           </Pressable>
