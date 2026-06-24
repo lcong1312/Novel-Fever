@@ -10,28 +10,50 @@ import {
   View,
 } from 'react-native';
 import {searchBooks} from '../services/api';
+import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {AppIcon, coverSource, TopAction} from './common';
 import {styles} from './styles';
+
+type SearchCache = {
+  query: string;
+  books: Book[];
+};
 
 export function SearchScreen({
   setScreen,
 }: {
   setScreen: (screen: Screen) => void;
 }) {
-  const [query, setQuery] = useState('');
-  const [books, setBooks] = useState<Book[]>([]);
+  const cacheKey = 'screen:search';
+  const cached = getAnyScreenCache<SearchCache>(cacheKey);
+  const [query, setQuery] = useState(cached?.query || '');
+  const [books, setBooks] = useState<Book[]>(cached?.books || []);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!query.trim()) {
       setBooks([]);
+      patchScreenCache<SearchCache>(cacheKey, {query, books: []});
+      return;
+    }
+    const latestCache = getAnyScreenCache<SearchCache>(cacheKey);
+    if (latestCache?.query === query && isScreenCacheFresh(cacheKey)) {
+      setBooks(latestCache.books);
+      setLoading(false);
       return;
     }
     setLoading(true);
     const timer = setTimeout(() => {
       searchBooks(query)
-        .then(setBooks)
+        .then(value => {
+          setBooks(value);
+          patchScreenCache<SearchCache>(cacheKey, {query, books: value});
+        })
         .catch(err => console.error('Error searching books:', err))
         .finally(() => setLoading(false));
     }, 400);

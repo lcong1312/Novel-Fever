@@ -9,6 +9,11 @@ import {
   View,
 } from 'react-native';
 import {findBooks, listBooks} from '../services/api';
+import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  setScreenCache,
+} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {AppIcon, compact, coverSource, TopAction} from './common';
 import {styles} from './styles';
@@ -26,6 +31,13 @@ type FilterState = {
   character?: string;
   world?: string;
   school?: string;
+};
+
+type BookListCache = {
+  books: Book[];
+  filters: FilterState;
+  page: number;
+  hasNextPage: boolean;
 };
 
 const sortOptions = [
@@ -194,15 +206,21 @@ export function BookListScreen({
   initialSort?: string;
   initialTitle?: string;
 }) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [loading, setLoading] = useState(true);
+  const baseCacheKey = `screen:bookList:${initialSort || ''}:${
+    initialTitle || ''
+  }`;
+  const cached = getAnyScreenCache<BookListCache>(baseCacheKey);
+  const [books, setBooks] = useState<Book[]>(cached?.books || []);
+  const [loading, setLoading] = useState(!cached);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasNextPage, setHasNextPage] = useState(true);
+  const [page, setPage] = useState(cached?.page || 1);
+  const [hasNextPage, setHasNextPage] = useState(cached?.hasNextPage ?? true);
   const [filterOpen, setFilterOpen] = useState(false);
-  const [filters, setFilters] = useState<FilterState>({
-    sort: initialSort || '-new_chap_at',
-  });
+  const [filters, setFilters] = useState<FilterState>(
+    cached?.filters || {
+      sort: initialSort || '-new_chap_at',
+    },
+  );
   const [isFiltering, setIsFiltering] = useState(false);
   const isFilteringRef = useRef(false);
 
@@ -240,7 +258,21 @@ export function BookListScreen({
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    const latestCache = getAnyScreenCache<BookListCache>(baseCacheKey);
+    const sameFilters =
+      JSON.stringify(latestCache?.filters) === JSON.stringify(filters);
+    if (latestCache && sameFilters) {
+      setBooks(latestCache.books);
+      setPage(latestCache.page);
+      setHasNextPage(latestCache.hasNextPage);
+    }
+    if (sameFilters && isScreenCacheFresh(baseCacheKey)) {
+      setLoading(false);
+      return () => {
+        alive = false;
+      };
+    }
+    setLoading(!latestCache);
     setBooks([]);
     setPage(1);
     setHasNextPage(true);
@@ -254,6 +286,12 @@ export function BookListScreen({
         if (alive) {
           setBooks(value.books);
           setHasNextPage(!!value.pagination?.next);
+          setScreenCache<BookListCache>(baseCacheKey, {
+            books: value.books,
+            filters,
+            page: 1,
+            hasNextPage: !!value.pagination?.next,
+          });
           if (isFilteringRef.current) {
             setFilterOpen(false);
             setIsFiltering(false);
@@ -268,13 +306,23 @@ export function BookListScreen({
           setIsFiltering(false);
           isFilteringRef.current = false;
         }
-        return listBooks().then(value => alive && setBooks(value));
+        return listBooks().then(value => {
+          if (alive) {
+            setBooks(value);
+            setScreenCache<BookListCache>(baseCacheKey, {
+              books: value,
+              filters,
+              page: 1,
+              hasNextPage: false,
+            });
+          }
+        });
       })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [filters]);
+  }, [baseCacheKey, filters]);
 
   const loadMore = () => {
     if (loading || loadingMore || !hasNextPage) {
@@ -289,7 +337,16 @@ export function BookListScreen({
       filters: buildApiFilters(filters),
     })
       .then(value => {
-        setBooks(prev => [...prev, ...value.books]);
+        setBooks(prev => {
+          const nextBooks = [...prev, ...value.books];
+          setScreenCache<BookListCache>(baseCacheKey, {
+            books: nextBooks,
+            filters,
+            page: nextPage,
+            hasNextPage: !!value.pagination?.next,
+          });
+          return nextBooks;
+        });
         setPage(nextPage);
         setHasNextPage(!!value.pagination?.next);
       })

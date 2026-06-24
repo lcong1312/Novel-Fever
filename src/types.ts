@@ -164,8 +164,13 @@ export type Screen =
   | {name: 'explore'}
   | {name: 'search'}
   | {name: 'bookList'; sort?: string; title?: string}
-  | {name: 'detail'; bookId: string; backScreen?: Screen}
-  | {name: 'reader'; bookId: string; chapterId: string}
+  | {
+      name: 'detail';
+      bookId: string;
+      backScreen?: Screen;
+      initialChapterId?: string;
+    }
+  | {name: 'reader'; bookId: string; chapterId: string; backScreen?: Screen}
   | {name: 'comments'; bookId: string; chapterId?: string}
   | {name: 'addReview'; bookId: string}
   | {name: 'gifts'; bookId: string}
@@ -206,6 +211,6 @@ export type Screen =
   | {name: 'exploreLibV3'}
   | {name: 'faqs'}
   | {name: 'suggest'; bookId?: string}
-  | {name: 'contents'; bookId: string}
-  | {name: 'tts'; bookId: string; chapterId: string}
-  | {name: 'ttsBg'; bookId: string; chapterId: string};
+  | {name: 'contents'; bookId: string; backScreen?: Screen}
+  | {name: 'tts'; bookId: string; chapterId: string; startPlaying?: boolean}
+  | {name: 'ttsBg'; bookId: string; chapterId: string; startPlaying?: boolean};

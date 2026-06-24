@@ -25,6 +25,11 @@ import {
   removeLegacyDemoData,
   saveBook,
 } from '../services/storage';
+import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {
   bannerSource,
@@ -47,26 +52,14 @@ type ExploreCache = {
   updatedAt: number;
 };
 
-const EXPLORE_CACHE_TTL_MS = 5 * 60 * 1000;
-let exploreCache: ExploreCache | undefined;
-
-function patchExploreCache(next: Partial<ExploreCache>) {
-  exploreCache = {
-    books: exploreCache?.books || [],
-    featured: exploreCache?.featured || [],
-    suggested: exploreCache?.suggested || [],
-    savedBookmarkIds: exploreCache?.savedBookmarkIds || {},
-    updatedAt: Date.now(),
-    ...exploreCache,
-    ...next,
-  };
-}
+const EXPLORE_CACHE_KEY = 'screen:explore';
 
 export function ExploreScreen({
   setScreen,
 }: {
   setScreen: (screen: Screen) => void;
 }) {
+  const exploreCache = getAnyScreenCache<ExploreCache>(EXPLORE_CACHE_KEY);
   const [books, setBooks] = useState<Book[]>(exploreCache?.books || []);
   const [featured, setFeatured] = useState<Book[]>(
     exploreCache?.featured || [],
@@ -75,7 +68,9 @@ export function ExploreScreen({
     exploreCache?.suggested || [],
   );
   const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(!exploreCache);
+  const [loading, setLoading] = useState(
+    !(exploreCache?.books?.length || exploreCache?.featured?.length),
+  );
   const [heroIndex, setHeroIndex] = useState(0);
   const [selectedBookId, setSelectedBookId] = useState<string | undefined>(
     exploreCache?.selectedBookId,
@@ -96,8 +91,10 @@ export function ExploreScreen({
 
   useEffect(() => {
     let alive = true;
+    const latestCache = getAnyScreenCache<ExploreCache>(EXPLORE_CACHE_KEY);
     const hasFreshCache =
-      exploreCache && Date.now() - exploreCache.updatedAt < EXPLORE_CACHE_TTL_MS;
+      isScreenCacheFresh(EXPLORE_CACHE_KEY) &&
+      Boolean(latestCache?.books?.length || latestCache?.featured?.length);
 
     removeLegacyDemoData().catch(err => {
       console.error('Error removing legacy demo data:', err);
@@ -108,7 +105,7 @@ export function ExploreScreen({
         alive = false;
       };
     }
-    setLoading(!exploreCache);
+    setLoading(!(latestCache?.books?.length || latestCache?.featured?.length));
     Promise.allSettled([
       listBooks(),
       getTopBoxes({kind: 1, limit: 10}),
@@ -138,10 +135,11 @@ export function ExploreScreen({
       } else {
         console.error('Error loading explore data:', suggestResult.reason);
       }
-      patchExploreCache({
+      patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
         books: nextBooks,
         featured: nextFeatured,
         suggested: nextSuggested,
+        updatedAt: Date.now(),
       });
       setLoading(false);
     });
@@ -158,7 +156,10 @@ export function ExploreScreen({
       searchBooks(query)
         .then(result => {
           setBooks(result);
-          patchExploreCache({books: result});
+          patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
+            books: result,
+            updatedAt: Date.now(),
+          });
         })
         .catch(err => console.error('Error loading explore data:', err));
     }, 350);
@@ -180,11 +181,17 @@ export function ExploreScreen({
   }, [heroBooks.length, heroWidth]);
 
   useEffect(() => {
-    patchExploreCache({selectedBookId});
+    patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
+      selectedBookId,
+      updatedAt: Date.now(),
+    });
   }, [selectedBookId]);
 
   useEffect(() => {
-    patchExploreCache({savedBookmarkIds});
+    patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
+      savedBookmarkIds,
+      updatedAt: Date.now(),
+    });
   }, [savedBookmarkIds]);
 
   async function saveBookmark(book: Book) {
@@ -206,7 +213,10 @@ export function ExploreScreen({
       }
       setSavedBookmarkIds(current => {
         const next = {...current, [book.id]: true};
-        patchExploreCache({savedBookmarkIds: next});
+        patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
+          savedBookmarkIds: next,
+          updatedAt: Date.now(),
+        });
         return next;
       });
     } catch (err) {

@@ -16,10 +16,17 @@ import type {Screen} from './src/types';
 
 export default function App(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>({name: 'explore'});
-  const [lastBookListProps, setLastBookListProps] = useState<{sort?: string; title?: string} | null>(null);
+  const [lastBookListProps, setLastBookListProps] = useState<{
+    sort?: string;
+    title?: string;
+  } | null>(null);
 
   if (screen.name === 'bookList') {
-    if (!lastBookListProps || lastBookListProps.sort !== screen.sort || lastBookListProps.title !== screen.title) {
+    if (
+      !lastBookListProps ||
+      lastBookListProps.sort !== screen.sort ||
+      lastBookListProps.title !== screen.title
+    ) {
       setLastBookListProps({sort: screen.sort, title: screen.title});
     }
   }
@@ -34,6 +41,7 @@ export default function App(): React.JSX.Element {
           bookId={screen.bookId}
           setScreen={setScreen}
           backScreen={screen.backScreen}
+          initialChapterId={screen.initialChapterId}
         />
       );
     }
@@ -41,7 +49,13 @@ export default function App(): React.JSX.Element {
       return null;
     }
     if (screen.name === 'contents') {
-      return <ContentsScreen bookId={screen.bookId} setScreen={setScreen} />;
+      return (
+        <ContentsScreen
+          bookId={screen.bookId}
+          setScreen={setScreen}
+          backScreen={screen.backScreen}
+        />
+      );
     }
     if (screen.name === 'tts' || screen.name === 'ttsBg') {
       return (
@@ -49,6 +63,7 @@ export default function App(): React.JSX.Element {
           bookId={screen.bookId}
           chapterId={screen.chapterId}
           setScreen={setScreen}
+          startPlaying={screen.startPlaying}
         />
       );
     }
@@ -58,6 +73,7 @@ export default function App(): React.JSX.Element {
           bookId={screen.bookId}
           chapterId={screen.chapterId}
           setScreen={setScreen}
+          backScreen={screen.backScreen}
         />
       );
     }
@@ -124,8 +140,7 @@ export default function App(): React.JSX.Element {
             screen.name === 'bookList'
               ? {flex: 1}
               : {display: 'none', height: 0, width: 0}
-          }
-        >
+          }>
           <BookListScreen
             setScreen={setScreen}
             initialSort={lastBookListProps.sort}

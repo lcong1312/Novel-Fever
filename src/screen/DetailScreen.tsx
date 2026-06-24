@@ -11,9 +11,15 @@ import {
 } from 'react-native';
 import {addBookmark, getBook, getChapters} from '../services/api';
 import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+} from '../services/screenCache';
+import {
   getAuthToken,
   getOfflineBooks,
   getOfflineChapters,
+  getProgress,
   markLibrarySyncPending,
   saveBook,
 } from '../services/storage';
@@ -21,33 +27,89 @@ import type {Book, Chapter, Screen} from '../types';
 import {bannerSource, compact, coverSource, stars} from './common';
 import {styles} from './styles';
 
+type DetailCache = {
+  book?: Book;
+  chapters: Chapter[];
+  tab: 'intro' | 'chapters';
+  sortAsc: boolean;
+  bookmarkState: 'idle' | 'saving' | 'saved';
+};
+
 export function DetailScreen({
   bookId,
   setScreen,
   backScreen,
+  initialChapterId,
 }: {
   bookId: string;
   setScreen: (screen: Screen) => void;
   backScreen?: Screen;
+  initialChapterId?: string;
 }) {
-  const [book, setBook] = useState<Book>();
-  const [chapters, setChapters] = useState<Chapter[]>([]);
-  const [tab, setTab] = useState<'intro' | 'chapters'>('intro');
-  const [sortAsc, setSortAsc] = useState(true);
+  const cacheKey = `screen:detail:${bookId}`;
+  const cached = getAnyScreenCache<DetailCache>(cacheKey);
+  const hasCachedDetail = Boolean(cached?.book || cached?.chapters?.length);
+  const [book, setBook] = useState<Book | undefined>(cached?.book);
+  const [chapters, setChapters] = useState<Chapter[]>(cached?.chapters || []);
+  const [tab, setTab] = useState<'intro' | 'chapters'>(cached?.tab || 'intro');
+  const [sortAsc, setSortAsc] = useState(cached?.sortAsc ?? true);
   const [bookmarkState, setBookmarkState] = useState<
     'idle' | 'saving' | 'saved'
-  >('idle');
+  >(cached?.bookmarkState || 'idle');
+  const [progressChapterId, setProgressChapterId] = useState<string>();
   const firstChapter = chapters[0];
+  const readChapterId =
+    initialChapterId || progressChapterId || book?.currentChapterId;
+  const readChapter =
+    chapters.find(item => item.id === readChapterId) || firstChapter;
+  const targetReadChapterId = readChapter?.id || readChapterId;
+  const detailBackScreen: Screen = {
+    name: 'detail',
+    bookId,
+    backScreen,
+    initialChapterId,
+  };
 
   const load = useCallback(async () => {
+    if (isScreenCacheFresh(cacheKey) && hasCachedDetail) {
+      getProgress(bookId)
+        .then(progress => setProgressChapterId(progress?.chapterId))
+        .catch(err => console.error('Error loading reading progress:', err));
+      return;
+    }
+
+    const [offlineBook, offlineChapters, savedProgress] = await Promise.all([
+      getOfflineBooks().then(items => items.find(item => item.id === bookId)),
+      getOfflineChapters(bookId),
+      getProgress(bookId),
+    ]);
+    setProgressChapterId(savedProgress?.chapterId);
+    if (offlineBook) {
+      setBook(offlineBook);
+      setBookmarkState(
+        offlineBook.isFavorite || offlineBook.following ? 'saved' : 'idle',
+      );
+    }
+    if (offlineChapters.length > 0) {
+      setChapters(offlineChapters);
+    }
+    if (offlineBook || offlineChapters.length > 0) {
+      patchScreenCache<DetailCache>(cacheKey, {
+        book: offlineBook,
+        chapters: offlineChapters,
+        bookmarkState:
+          offlineBook?.isFavorite || offlineBook?.following ? 'saved' : 'idle',
+      });
+    }
+
     const [bookValue, chapterValues] = await Promise.all([
       getBook(bookId).catch(async err => {
         console.error('Error loading book detail:', err);
-        return (await getOfflineBooks()).find(item => item.id === bookId);
+        return offlineBook;
       }),
       getChapters(bookId).catch(err => {
         console.error('Error loading chapters:', err);
-        return getOfflineChapters(bookId);
+        return offlineChapters;
       }),
     ]);
     if (bookValue) {
@@ -57,11 +119,30 @@ export function DetailScreen({
       );
     }
     setChapters(chapterValues);
-  }, [bookId]);
+    patchScreenCache<DetailCache>(cacheKey, {
+      book: bookValue,
+      chapters: chapterValues,
+      bookmarkState:
+        bookValue?.isFavorite || bookValue?.following ? 'saved' : 'idle',
+    });
+  }, [bookId, cacheKey, hasCachedDetail]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    if (!book && chapters.length === 0) {
+      return;
+    }
+    patchScreenCache<DetailCache>(cacheKey, {
+      book,
+      chapters,
+      tab,
+      sortAsc,
+      bookmarkState,
+    });
+  }, [book, bookmarkState, cacheKey, chapters, sortAsc, tab]);
 
   async function saveBookmark() {
     if (!book || bookmarkState === 'saving' || bookmarkState === 'saved') {
@@ -131,14 +212,15 @@ export function DetailScreen({
               </Text>
               <View style={styles.detailButtons}>
                 <Pressable
-                  disabled={!firstChapter}
+                  disabled={!targetReadChapterId}
                   style={styles.blueButton}
                   onPress={() =>
-                    firstChapter &&
+                    targetReadChapterId &&
                     setScreen({
                       name: 'reader',
                       bookId,
-                      chapterId: firstChapter.id,
+                      chapterId: targetReadChapterId,
+                      backScreen: detailBackScreen,
                     })
                   }>
                   <Text style={styles.blueButtonText}>Đọc truyện</Text>
@@ -211,7 +293,13 @@ export function DetailScreen({
               </Text>
               <View style={styles.chapterHeadActions}>
                 <Pressable
-                  onPress={() => setScreen({name: 'contents', bookId})}>
+                  onPress={() =>
+                    setScreen({
+                      name: 'contents',
+                      bookId,
+                      backScreen: detailBackScreen,
+                    })
+                  }>
                   <Text style={styles.sortIcon}>☰</Text>
                 </Pressable>
                 <Pressable onPress={() => setSortAsc(value => !value)}>
@@ -224,7 +312,12 @@ export function DetailScreen({
                 key={chapter.id}
                 style={styles.chapterLine}
                 onPress={() =>
-                  setScreen({name: 'reader', bookId, chapterId: chapter.id})
+                  setScreen({
+                    name: 'reader',
+                    bookId,
+                    chapterId: chapter.id,
+                    backScreen: detailBackScreen,
+                  })
                 }>
                 <Text style={styles.chapterLineText}>
                   {chapter.index} {chapter.title}
@@ -248,11 +341,16 @@ export function DetailScreen({
             </Text>
           </View>
           <Pressable
-            disabled={!firstChapter}
+            disabled={!targetReadChapterId}
             style={styles.miniRead}
             onPress={() =>
-              firstChapter &&
-              setScreen({name: 'reader', bookId, chapterId: firstChapter.id})
+              targetReadChapterId &&
+              setScreen({
+                name: 'reader',
+                bookId,
+                chapterId: targetReadChapterId,
+                backScreen: detailBackScreen,
+              })
             }>
             <Text style={styles.miniReadText}>Đọc</Text>
           </Pressable>

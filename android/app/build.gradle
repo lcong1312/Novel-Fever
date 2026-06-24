@@ -74,9 +74,9 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace "com.novelfever.app.android"
+    namespace "com.vcong.novelfever"
     defaultConfig {
-        applicationId "com.novelfever.app.android"
+        applicationId "com.vcong.novelfever"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 371
@@ -93,7 +93,6 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
-            applicationIdSuffix ".debug"
             versionNameSuffix "-debug"
         }
         release {

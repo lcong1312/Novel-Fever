@@ -9,6 +9,12 @@ import {
   View,
 } from 'react-native';
 import {getRankings, listBooks} from '../services/api';
+import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+  setScreenCache,
+} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {BottomNav, compact, coverSource} from './common';
 import {styles} from './styles';
@@ -19,22 +25,53 @@ const dartRankingTabs = [
   ['likes', 'Yêu thích'],
 ] as const;
 
+type RankingType = (typeof dartRankingTabs)[number][0];
+
+type RankingCache = {
+  books: Book[];
+  page: number;
+  hasNextPage: boolean;
+};
+
+type RankingStateCache = {
+  type: RankingType;
+};
+
 export function RankingScreen({
   setScreen,
 }: {
   setScreen: (screen: Screen) => void;
 }) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [type, setType] =
-    useState<(typeof dartRankingTabs)[number][0]>('views');
-  const [loading, setLoading] = useState(true);
+  const stateCache = getAnyScreenCache<RankingStateCache>(
+    'screen:ranking:state',
+  );
+  const [type, setType] = useState<RankingType>(stateCache?.type || 'views');
+  const listCacheKey = `screen:ranking:${type}`;
+  const cachedList = getAnyScreenCache<RankingCache>(listCacheKey);
+  const [books, setBooks] = useState<Book[]>(cachedList?.books || []);
+  const [loading, setLoading] = useState(!cachedList);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(1);
-  const [hasNextPage, setHasNextPage] = useState(true);
+  const [page, setPage] = useState(cachedList?.page || 1);
+  const [hasNextPage, setHasNextPage] = useState(
+    cachedList?.hasNextPage ?? true,
+  );
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    patchScreenCache<RankingStateCache>('screen:ranking:state', {type});
+    const nextCachedList = getAnyScreenCache<RankingCache>(listCacheKey);
+    if (nextCachedList) {
+      setBooks(nextCachedList.books);
+      setPage(nextCachedList.page);
+      setHasNextPage(nextCachedList.hasNextPage);
+    }
+    if (isScreenCacheFresh(listCacheKey)) {
+      setLoading(false);
+      return () => {
+        alive = false;
+      };
+    }
+    setLoading(!nextCachedList);
     setPage(1);
     setHasNextPage(true);
     getRankings({gender: 1, kind: 1, type, limit: 20, page: 1})
@@ -42,12 +79,24 @@ export function RankingScreen({
         if (alive) {
           setBooks(res.books);
           setHasNextPage(!!res.pagination?.next);
+          setScreenCache<RankingCache>(listCacheKey, {
+            books: res.books,
+            page: 1,
+            hasNextPage: !!res.pagination?.next,
+          });
         }
       })
       .catch(err => {
         console.error('Error loading ranking data:', err);
         if (alive) {
-          listBooks().then(setBooks);
+          listBooks().then(value => {
+            setBooks(value);
+            setScreenCache<RankingCache>(listCacheKey, {
+              books: value,
+              page: 1,
+              hasNextPage: false,
+            });
+          });
         }
       })
       .finally(() => {
@@ -68,7 +117,15 @@ export function RankingScreen({
     const nextPage = page + 1;
     getRankings({gender: 1, kind: 1, type, limit: 20, page: nextPage})
       .then(res => {
-        setBooks(prev => [...prev, ...res.books]);
+        setBooks(prev => {
+          const nextBooks = [...prev, ...res.books];
+          setScreenCache<RankingCache>(listCacheKey, {
+            books: nextBooks,
+            page: nextPage,
+            hasNextPage: !!res.pagination?.next,
+          });
+          return nextBooks;
+        });
         setPage(nextPage);
         setHasNextPage(!!res.pagination?.next);
       })

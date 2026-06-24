@@ -1,4 +1,4 @@
-package com.novelfever.app.android
+package com.vcong.novelfever
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

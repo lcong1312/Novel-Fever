@@ -10,6 +10,11 @@ import {
 } from 'react-native';
 import {getBook, getChapter, getChapters, syncReading} from '../services/api';
 import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+} from '../services/screenCache';
+import {
   defaultSettings,
   getAuthToken,
   getOfflineBooks,
@@ -25,7 +30,7 @@ import {
   saveSettings,
 } from '../services/storage';
 import {tts, type TtsState} from '../services/tts';
-import type {Chapter, ReaderSettings, Screen} from '../types';
+import type {Book, Chapter, ReaderSettings, Screen} from '../types';
 import {
   AppIcon,
   READER_FONTS,
@@ -35,21 +40,33 @@ import {
 } from './common';
 import {styles} from './styles';
 
+type ReaderCache = {
+  chapter?: Chapter;
+  chapters: Chapter[];
+  settings: ReaderSettings;
+  scrollOffset: number;
+};
+
 export function ReaderScreen({
   bookId,
   chapterId,
   setScreen,
   startTts = false,
+  backScreen,
 }: {
   bookId: string;
   chapterId: string;
   setScreen: (screen: Screen) => void;
   startTts?: boolean;
+  backScreen?: Screen;
 }) {
-  const [chapter, setChapter] = useState<Chapter>();
-  const [chapters, setChapters] = useState<Chapter[]>([]);
-  const [settings, setReaderSettings] =
-    useState<ReaderSettings>(defaultSettings);
+  const cacheKey = `screen:reader:${bookId}:${chapterId}`;
+  const cached = getAnyScreenCache<ReaderCache>(cacheKey);
+  const [chapter, setChapter] = useState<Chapter | undefined>(cached?.chapter);
+  const [chapters, setChapters] = useState<Chapter[]>(cached?.chapters || []);
+  const [settings, setReaderSettings] = useState<ReaderSettings>(
+    cached?.settings || defaultSettings,
+  );
   const [panelOpen, setPanelOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'info' | 'settings'>('info');
   const [sliderWidth, setSliderWidth] = useState(0);
@@ -68,118 +85,197 @@ export function ReaderScreen({
       updateSettings({...settings, fontSize: newSize});
     }
   };
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cached?.chapter?.content);
   const scrollRef = useRef<ScrollView>(null);
   const isNavigatingRef = useRef(false);
+  const readerBackScreen: Screen = {
+    name: 'reader',
+    bookId,
+    chapterId,
+    backScreen,
+  };
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
     isNavigatingRef.current = false;
-    Promise.all([
-      getSettings(),
-      getBook(bookId).catch(async err => {
-        console.error('Error loading reader book:', err);
-        return (await getOfflineBooks()).find(item => item.id === bookId);
-      }),
-      getChapters(bookId).catch(err => {
-        console.error('Error loading chapters:', err);
-        return getOfflineChapters(bookId);
-      }),
-      getAuthToken()
-        .then(token =>
-          getChapter(bookId, chapterId, token || undefined).catch(async err => {
-            console.error('Error downloading chapter for offline:', err);
-            const offline = await getOfflineChapter(chapterId);
-            if (offline) {
-              return offline;
-            }
-            throw err;
-          }),
-        )
-        .catch(err => {
-          console.error('Error loading chapter content:', err);
-          throw err;
-        }),
-      getAuthToken(),
-    ])
-      .then(
-        async ([
-          settingsValue,
-          bookValue,
-          chapterList,
-          chapterValue,
+    const cachedValueForChapter = getAnyScreenCache<ReaderCache>(cacheKey);
+    setChapter(cachedValueForChapter?.chapter);
+    setLoading(!cachedValueForChapter?.chapter?.content);
+    if (cachedValueForChapter?.chapters?.length) {
+      setChapters(cachedValueForChapter.chapters);
+    }
+    if (cachedValueForChapter?.settings) {
+      setReaderSettings(cachedValueForChapter.settings);
+    }
+    scrollRef.current?.scrollTo({y: 0, animated: false});
+
+    async function applyChapter({
+      chapterValue,
+      chapterList,
+      settingsValue,
+      token,
+      bookValue,
+      persistChapter,
+    }: {
+      chapterValue: Chapter;
+      chapterList: Chapter[];
+      settingsValue: ReaderSettings;
+      token?: string | null;
+      bookValue?: Book;
+      persistChapter: boolean;
+    }) {
+      if (!alive) {
+        return;
+      }
+      const sortedChapters = chapterList.sort((a, b) => a.index - b.index);
+      const chapterIndex =
+        chapterValue.index ||
+        sortedChapters.findIndex(item => item.id === chapterId) + 1 ||
+        1;
+      const previousProgress = await getProgress(bookId);
+      const scrollOffset =
+        previousProgress?.chapterId === chapterId
+          ? previousProgress.scrollOffset
+          : cached?.scrollOffset || 0;
+
+      if (bookValue) {
+        await saveBook(bookValue);
+      }
+      if (sortedChapters.length > 0) {
+        await saveChapters(sortedChapters);
+      }
+      if (persistChapter) {
+        await saveChapter({
+          ...chapterValue,
+          downloadedAt: chapterValue.downloadedAt || new Date().toISOString(),
+        });
+      }
+      await saveProgress({
+        bookId,
+        chapterId,
+        chapterIndex,
+        chapterTitle: chapterValue.title,
+        scrollOffset,
+        updatedAt: new Date().toISOString(),
+      });
+
+      if (token) {
+        syncReading({
+          bookId,
+          chapterId,
+          scrollOffset,
           token,
-        ]) => {
-          if (!alive) {
-            return;
-          }
-          const sortedChapters = chapterList.sort((a, b) => a.index - b.index);
-          const chapterIndex =
-            chapterValue.index ||
-            sortedChapters.findIndex(item => item.id === chapterId) + 1 ||
-            1;
-          const previousProgress = await getProgress(bookId);
-          const scrollOffset =
-            previousProgress?.chapterId === chapterId
-              ? previousProgress.scrollOffset
-              : 0;
+        }).catch(err => {
+          console.error('Error syncing reading progress:', err);
+          markLibrarySyncPending();
+          return undefined;
+        });
+      } else {
+        markLibrarySyncPending();
+      }
 
-          if (bookValue) {
-            await saveBook(bookValue);
-          }
-          await saveChapters(sortedChapters);
-          await saveChapter({
-            ...chapterValue,
-            downloadedAt: chapterValue.downloadedAt || new Date().toISOString(),
-          });
-          await saveProgress({
-            bookId,
-            chapterId,
-            chapterIndex,
-            chapterTitle: chapterValue.title,
-            scrollOffset,
-            updatedAt: new Date().toISOString(),
-          });
-          if (token) {
-            syncReading({
-              bookId,
-              chapterId,
-              scrollOffset,
-              token,
-            }).catch(err => {
-              console.error('Error syncing reading progress:', err);
-              markLibrarySyncPending();
-              return undefined;
-            });
-          } else {
-            markLibrarySyncPending();
-          }
+      setReaderSettings(settingsValue);
+      setChapters(sortedChapters);
+      setChapter(chapterValue);
+      setLoading(false);
+      patchScreenCache<ReaderCache>(cacheKey, {
+        chapter: chapterValue,
+        chapters: sortedChapters,
+        settings: settingsValue,
+        scrollOffset,
+      });
 
-          setReaderSettings(settingsValue);
-          setChapters(sortedChapters);
-          setChapter(chapterValue);
-          setLoading(false);
-          if (scrollOffset > 0) {
-            setTimeout(
-              () =>
-                scrollRef.current?.scrollTo({y: scrollOffset, animated: false}),
-              50,
-            );
+      if (scrollOffset > 0) {
+        setTimeout(
+          () => scrollRef.current?.scrollTo({y: scrollOffset, animated: false}),
+          50,
+        );
+      }
+    }
+
+    async function loadReader() {
+      try {
+        const [settingsValue, offlineChapter, offlineChapterList, token] =
+          await Promise.all([
+            getSettings(),
+            getOfflineChapter(chapterId),
+            getOfflineChapters(bookId),
+            getAuthToken(),
+          ]);
+
+        const cachedValue = getAnyScreenCache<ReaderCache>(cacheKey);
+        const cachedChapter = cachedValue?.chapter?.content
+          ? cachedValue.chapter
+          : undefined;
+        const localChapter = offlineChapter?.content
+          ? offlineChapter
+          : undefined;
+        const cachedChapters = cachedValue?.chapters || [];
+        const localChapterList =
+          cachedChapters.length > 0 ? cachedChapters : offlineChapterList;
+        const reusableChapter = cachedChapter || localChapter;
+
+        if (reusableChapter) {
+          await applyChapter({
+            chapterValue: reusableChapter,
+            chapterList: localChapterList,
+            settingsValue,
+            token,
+            persistChapter: false,
+          });
+
+          if (!localChapterList.length && !isScreenCacheFresh(cacheKey)) {
+            getChapters(bookId)
+              .then(async value => {
+                const sorted = value.sort((a, b) => a.index - b.index);
+                await saveChapters(sorted);
+                if (alive) {
+                  setChapters(sorted);
+                  patchScreenCache<ReaderCache>(cacheKey, {chapters: sorted});
+                }
+              })
+              .catch(err =>
+                console.error('Error loading chapters in background:', err),
+              );
           }
-        },
-      )
-      .catch(err => {
+          return;
+        }
+
+        setLoading(true);
+        const [bookValue, chapterList, chapterValue] = await Promise.all([
+          getBook(bookId).catch(async err => {
+            console.error('Error loading reader book:', err);
+            return (await getOfflineBooks()).find(item => item.id === bookId);
+          }),
+          getChapters(bookId).catch(err => {
+            console.error('Error loading chapters:', err);
+            return getOfflineChapters(bookId);
+          }),
+          getChapter(bookId, chapterId, token || undefined),
+        ]);
+
+        await applyChapter({
+          chapterValue,
+          chapterList,
+          settingsValue,
+          token,
+          bookValue,
+          persistChapter: true,
+        });
+      } catch (err) {
         console.error('Error loading chapter content:', err);
         if (alive) {
           setLoading(false);
         }
-      });
+      }
+    }
+
+    loadReader();
     return () => {
       alive = false;
-      tts.stop();
+      tts.stop().catch(() => undefined);
     };
-  }, [bookId, chapterId]);
+  }, [bookId, cacheKey, chapterId]);
 
   const currentIndex = Math.max(
     0,
@@ -198,15 +294,20 @@ export function ReaderScreen({
   const content = chapter?.content || 'Chưa có nội dung chương.';
 
   const toggleTts = useCallback(async () => {
-    if (ttsState === 'playing') {
-      await tts.stop();
+    try {
+      if (ttsState === 'playing') {
+        await tts.stop();
+        setTtsState('idle');
+        return;
+      }
+      tts.setRate(settings.ttsRate);
+      tts.setPitch(settings.ttsPitch);
+      await tts.speak(content);
+      setTtsState('playing');
+    } catch (err) {
+      console.error('Error toggling TTS:', err);
       setTtsState('idle');
-      return;
     }
-    tts.setRate(settings.ttsRate);
-    tts.setPitch(settings.ttsPitch);
-    await tts.speak(content);
-    setTtsState('playing');
   }, [content, settings.ttsPitch, settings.ttsRate, ttsState]);
 
   useEffect(() => {
@@ -220,7 +321,7 @@ export function ReaderScreen({
       <View style={styles.readerTopBar}>
         <Pressable
           style={styles.readerBackBtn}
-          onPress={() => setScreen({name: 'detail', bookId})}>
+          onPress={() => setScreen(backScreen || {name: 'detail', bookId})}>
           <View style={styles.vectorArrow}>
             <View
               style={[styles.vectorArrowHead, {borderColor: palette.text}]}
@@ -276,6 +377,12 @@ export function ReaderScreen({
               scrollOffset: contentOffset.y,
               updatedAt: new Date().toISOString(),
             });
+            patchScreenCache<ReaderCache>(cacheKey, {
+              chapter,
+              chapters,
+              settings,
+              scrollOffset: contentOffset.y,
+            });
 
             if (
               isAtBottom &&
@@ -286,7 +393,12 @@ export function ReaderScreen({
               const nextChapter = chapters[currentIndex + 1];
               if (nextChapter) {
                 isNavigatingRef.current = true;
-                setScreen({name: 'reader', bookId, chapterId: nextChapter.id});
+                setScreen({
+                  name: 'reader',
+                  bookId,
+                  chapterId: nextChapter.id,
+                  backScreen,
+                });
               }
             }
           }}>
@@ -373,7 +485,13 @@ export function ReaderScreen({
                       <SheetTool
                         label="D.S Chương"
                         icon="chapters"
-                        onPress={() => setScreen({name: 'contents', bookId})}
+                        onPress={() =>
+                          setScreen({
+                            name: 'contents',
+                            bookId,
+                            backScreen: readerBackScreen,
+                          })
+                        }
                       />
                       <SheetTool
                         label="Nghe"
@@ -396,7 +514,7 @@ export function ReaderScreen({
                         if (icon === 'comment') {
                           setScreen({name: 'comments', bookId, chapterId});
                         } else if (icon === 'info') {
-                          setScreen({name: 'detail', bookId});
+                          setScreen(backScreen || {name: 'detail', bookId});
                         }
                       }}>
                       <AppIcon

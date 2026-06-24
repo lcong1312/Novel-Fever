@@ -17,6 +17,12 @@ import {
   syncReading,
 } from '../services/api';
 import {
+  getAnyScreenCache,
+  isScreenCacheFresh,
+  patchScreenCache,
+  setScreenCache,
+} from '../services/screenCache';
+import {
   clearLocalLibraryData,
   clearLibrarySyncPending,
   getAuthToken,
@@ -35,17 +41,33 @@ import type {Book, ReadingProgress, Screen} from '../types';
 import {BottomNav, coverSource} from './common';
 import {styles} from './styles';
 
+type LibraryTab = 'history' | 'bookmark';
+
+type LibraryStateCache = {
+  tab: LibraryTab;
+};
+
+type LibraryListCache = {
+  books: Book[];
+  progressByBook: Record<string, ReadingProgress>;
+};
+
 export function LibraryScreen({
   setScreen,
 }: {
   setScreen: (screen: Screen) => void;
 }) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [tab, setTab] = useState<'history' | 'bookmark'>('history');
+  const stateCache = getAnyScreenCache<LibraryStateCache>(
+    'screen:library:state',
+  );
+  const [tab, setTab] = useState<LibraryTab>(stateCache?.tab || 'history');
+  const listCacheKey = `screen:library:${tab}`;
+  const cachedList = getAnyScreenCache<LibraryListCache>(listCacheKey);
+  const [books, setBooks] = useState<Book[]>(cachedList?.books || []);
   const [progressByBook, setProgressByBook] = useState<
     Record<string, ReadingProgress>
-  >({});
-  const [loading, setLoading] = useState(false);
+  >(cachedList?.progressByBook || {});
+  const [loading, setLoading] = useState(!cachedList);
   const syncPromptOpenRef = useRef(false);
 
   async function syncRemoteLibraryToLocal(token: string) {
@@ -163,7 +185,18 @@ export function LibraryScreen({
   );
 
   const loadBooks = useCallback(async () => {
-    setLoading(true);
+    patchScreenCache<LibraryStateCache>('screen:library:state', {tab});
+    const nextCacheKey = `screen:library:${tab}`;
+    const cachedTab = getAnyScreenCache<LibraryListCache>(nextCacheKey);
+    if (cachedTab) {
+      setBooks(cachedTab.books);
+      setProgressByBook(cachedTab.progressByBook);
+    }
+    if (isScreenCacheFresh(nextCacheKey)) {
+      setLoading(false);
+      return;
+    }
+    setLoading(!cachedTab);
     const fallbackLoader =
       tab === 'history' ? getHistoryBooks : getFavoriteBooks;
     try {
@@ -173,12 +206,38 @@ export function LibraryScreen({
         await promptLibrarySync(token);
         const remoteBooks = await loadRemoteBooksForTab(token);
         setBooks(remoteBooks);
+        const progress = Object.fromEntries(
+          (await getAllProgress()).map(item => [item.bookId, item]),
+        );
+        setProgressByBook(progress);
+        setScreenCache<LibraryListCache>(nextCacheKey, {
+          books: remoteBooks,
+          progressByBook: progress,
+        });
         return;
       }
-      setBooks(await fallbackLoader());
+      const localBooks = await fallbackLoader();
+      const progress = Object.fromEntries(
+        (await getAllProgress()).map(item => [item.bookId, item]),
+      );
+      setBooks(localBooks);
+      setProgressByBook(progress);
+      setScreenCache<LibraryListCache>(nextCacheKey, {
+        books: localBooks,
+        progressByBook: progress,
+      });
     } catch (err) {
       console.error('Error loading library:', err);
-      setBooks(await fallbackLoader());
+      const localBooks = await fallbackLoader();
+      const progress = Object.fromEntries(
+        (await getAllProgress()).map(item => [item.bookId, item]),
+      );
+      setBooks(localBooks);
+      setProgressByBook(progress);
+      setScreenCache<LibraryListCache>(nextCacheKey, {
+        books: localBooks,
+        progressByBook: progress,
+      });
     } finally {
       setLoading(false);
     }
@@ -191,9 +250,16 @@ export function LibraryScreen({
   useEffect(() => {
     getAllProgress()
       .then(progress =>
-        setProgressByBook(
-          Object.fromEntries(progress.map(item => [item.bookId, item])),
-        ),
+        setProgressByBook(() => {
+          const next = Object.fromEntries(
+            progress.map(item => [item.bookId, item]),
+          );
+          setScreenCache<LibraryListCache>(listCacheKey, {
+            books,
+            progressByBook: next,
+          });
+          return next;
+        }),
       )
       .catch(err => {
         console.error('Error loading reading progress:', err);
@@ -201,7 +267,14 @@ export function LibraryScreen({
   }, [books]);
 
   async function removeBookmarkBook(book: Book) {
-    setBooks(current => current.filter(item => item.id !== book.id));
+    setBooks(current => {
+      const next = current.filter(item => item.id !== book.id);
+      setScreenCache<LibraryListCache>(listCacheKey, {
+        books: next,
+        progressByBook,
+      });
+      return next;
+    });
     await removeFavoriteBook(book.id);
     const token = (await getAuthToken()) || undefined;
     if (token) {
@@ -217,6 +290,10 @@ export function LibraryScreen({
     setProgressByBook(current => {
       const next = {...current};
       delete next[book.id];
+      setScreenCache<LibraryListCache>(listCacheKey, {
+        books: books.filter(item => item.id !== book.id),
+        progressByBook: next,
+      });
       return next;
     });
     await removeProgress(book.id);
@@ -319,15 +396,12 @@ export function LibraryScreen({
                   const progress = progressByBook[book.id];
                   const chapterId =
                     progress?.chapterId || book.currentChapterId;
-                  if (tab === 'history' && chapterId) {
-                    setScreen({
-                      name: 'reader',
-                      bookId: book.id,
-                      chapterId,
-                    });
-                    return;
-                  }
-                  setScreen({name: 'detail', bookId: book.id});
+                  setScreen({
+                    name: 'detail',
+                    bookId: book.id,
+                    backScreen: {name: 'library'},
+                    initialChapterId: chapterId,
+                  });
                 }}>
                 <Image source={coverSource(book)} style={styles.libraryCover} />
                 <View style={styles.libraryInfo}>
