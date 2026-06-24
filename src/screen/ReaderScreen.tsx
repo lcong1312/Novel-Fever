@@ -402,16 +402,18 @@ export function ReaderScreen({
               }
             }
           }}>
-          <Text style={[styles.readerHeading, {color: palette.text}]}>
-            {chapter?.title || 'Đang mở chương'}
-          </Text>
-          {content.split(/\n{2,}/).map((para, index) => (
-            <Text
-              key={`${index}-${para.slice(0, 8)}`}
-              style={[styles.readerParagraph, readerTextStyle]}>
-              {para}
+          <Pressable onPress={() => setPanelOpen(true)} onLongPress={() => {}}>
+            <Text style={[styles.readerHeading, {color: palette.text}]}>
+              {chapter?.title || 'Đang mở chương'}
             </Text>
-          ))}
+            {content.split(/\n{2,}/).map((para, index) => (
+              <Text
+                key={`${index}-${para.slice(0, 8)}`}
+                style={[styles.readerParagraph, readerTextStyle]}>
+                {para}
+              </Text>
+            ))}
+          </Pressable>
         </ScrollView>
       )}
       {panelOpen ? (

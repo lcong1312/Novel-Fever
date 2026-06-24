@@ -1,5 +1,6 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
+  ActivityIndicator,
   Image,
   Pressable,
   SafeAreaView,
@@ -48,12 +49,26 @@ export function TtsScreen({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [message, setMessage] = useState('');
   const [loading, setLoading] = useState(true);
+  const [chaptersLoading, setChaptersLoading] = useState(true);
   const [source, setSource] = useState<TtsSource>(tts.source);
   const [progressWidth, setProgressWidth] = useState(0);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [sleepLeft, setSleepLeft] = useState(0);
   const [sleepInputOpen, setSleepInputOpen] = useState(false);
   const [sleepDraft, setSleepDraft] = useState('15');
+  const autoplayedRef = useRef<string | null>(null);
+
+  const [prevChapterId, setPrevChapterId] = useState(chapterId);
+  if (chapterId !== prevChapterId) {
+    setPrevChapterId(chapterId);
+    setLoading(true);
+    setChaptersLoading(true);
+    setChapter(undefined);
+    setContent('');
+    setElapsed(0);
+    setState('idle');
+    setMessage('');
+  }
 
   const currentIndex = Math.max(
     0,
@@ -68,6 +83,7 @@ export function TtsScreen({
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setChaptersLoading(true);
     setMessage('');
     setElapsed(0);
     setState('idle');
@@ -111,6 +127,9 @@ export function TtsScreen({
               ? offlineChapters.sort((a, b) => a.index - b.index)
               : [chapterValue],
           );
+          if (offlineChapters.length > 0) {
+            setChaptersLoading(false);
+          }
           tts.setRate(savedSettings.ttsRate);
           tts.setPitch(savedSettings.ttsPitch);
           setLoading(false);
@@ -129,9 +148,15 @@ export function TtsScreen({
         if (alive && value.length > 0) {
           setChapters(value.sort((a, b) => a.index - b.index));
         }
+        if (alive) {
+          setChaptersLoading(false);
+        }
       })
       .catch(err => {
         console.error('Error loading TTS chapter list:', err);
+        if (alive) {
+          setChaptersLoading(false);
+        }
       });
 
     return () => {
@@ -162,6 +187,7 @@ export function TtsScreen({
       return;
     }
     stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chapters, currentIndex, elapsed, sleepLeft, state, totalSeconds]);
 
   useEffect(() => {
@@ -203,9 +229,13 @@ export function TtsScreen({
   }
 
   useEffect(() => {
-    if (!startPlaying || loading || !content.trim() || state === 'playing') {
+    if (!startPlaying || loading || !content.trim()) {
       return;
     }
+    if (autoplayedRef.current === chapterId) {
+      return;
+    }
+    autoplayedRef.current = chapterId;
     playFrom(0).catch(err => {
       console.warn('Cannot autoplay next TTS chapter:', err);
       setState('idle');
@@ -213,7 +243,8 @@ export function TtsScreen({
         err instanceof Error ? err.message : 'Không tự phát được chương tiếp.',
       );
     });
-  }, [content, loading, startPlaying, state]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, loading, startPlaying, chapterId]);
 
   async function update(next: ReaderSettings) {
     setSettings(next);
@@ -299,6 +330,7 @@ export function TtsScreen({
     if (!nextChapter) {
       return;
     }
+    setDrawerOpen(false);
     tts.stop().catch(() => undefined);
     setElapsed(0);
     setState('idle');
@@ -467,9 +499,7 @@ export function TtsScreen({
         <Pressable style={styles.ttsSleepButton} onPress={openSleepTimer}>
           <Text style={styles.ttsSleepIcon}>◔</Text>
           <Text style={styles.ttsSleepText}>
-            {sleepMinutes
-              ? `Tạm dừng sau ${formatSleepLeft()}`
-              : 'Hẹn Giờ Tắt'}
+            {sleepMinutes ? `Tạm dừng sau ${formatSleepLeft()}` : 'Hẹn Giờ Tắt'}
           </Text>
         </Pressable>
       </View>
@@ -481,25 +511,36 @@ export function TtsScreen({
             onPress={() => setDrawerOpen(false)}
           />
           <View style={styles.ttsChapterDrawer}>
-            <ScrollView showsVerticalScrollIndicator={false}>
-              {chapters.map((item, index) => (
-                <Pressable
-                  key={item.id}
-                  style={[
-                    styles.ttsChapterRow,
-                    item.id === chapterId && styles.ttsChapterRowActive,
-                  ]}
-                  onPress={() => openChapter(item)}>
-                  <Text style={styles.ttsChapterIndex}>{index + 1}</Text>
-                  <Text style={styles.ttsChapterName} numberOfLines={2}>
-                    {item.title}
-                    {item.createdAt
-                      ? ` (${item.createdAt.slice(0, 16).replace('T', ' ')})`
-                      : ''}
-                  </Text>
-                </Pressable>
-              ))}
-            </ScrollView>
+            {chaptersLoading ? (
+              <View
+                style={{
+                  flex: 1,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                }}>
+                <ActivityIndicator size="large" color="#1b6f96" />
+              </View>
+            ) : (
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {chapters.map((item, index) => (
+                  <Pressable
+                    key={item.id}
+                    style={[
+                      styles.ttsChapterRow,
+                      item.id === chapterId && styles.ttsChapterRowActive,
+                    ]}
+                    onPress={() => openChapter(item)}>
+                    <Text style={styles.ttsChapterIndex}>{index + 1}</Text>
+                    <Text style={styles.ttsChapterName} numberOfLines={2}>
+                      {item.title}
+                      {item.createdAt
+                        ? ` (${item.createdAt.slice(0, 16).replace('T', ' ')})`
+                        : ''}
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
           </View>
         </View>
       ) : null}

@@ -45,7 +45,7 @@ export function snippet(value = '', max = 92) {
 }
 
 export function coverSource(book?: Book) {
-  return book?.coverUrl ? {uri: book.coverUrl} : NO_IMAGE;
+  return book?.coverUrl ? {uri: book.coverUrl} : APP_ICON;
 }
 
 export function bannerSource(book?: Book) {
