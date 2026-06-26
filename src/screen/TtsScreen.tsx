@@ -113,7 +113,9 @@ export function TtsScreen({
           }
           setSettings(savedSettings);
           const nextSource: TtsSource =
-            savedSource === 'offline' ? 'offline' : 'online';
+            savedSource === 'offline' || savedSource === 'builtIn'
+              ? savedSource
+              : 'online';
           setSource(nextSource);
           tts.setSource(nextSource);
           setBook(offlineBooks.find(item => item.id === bookId));
@@ -556,6 +558,7 @@ export function TtsScreen({
             <Text style={styles.ttsSettingLabel}>Nguồn nghe</Text>
             <View style={styles.ttsSourceRow}>
               {[
+                ['builtIn', 'Tích hợp offline'],
                 ['online', 'Google (Online)'],
                 ['offline', 'Máy (Offline)'],
               ].map(([id, label]) => (
