@@ -6,6 +6,8 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import androidx.core.content.ContextCompat
@@ -14,8 +16,6 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import java.io.File
-import java.io.FileOutputStream
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -25,59 +25,24 @@ class OnlineTtsModule(
   private var player: MediaPlayer? = null
   private var chunks: List<String> = emptyList()
   private var chunkIndex = 0
+  private var currentLanguage = "vi"
+  private var currentSpeed = 1.0f
+  private var currentPitch = 1.0f
+  private var currentTitle = ""
+  private var currentSubtitle = ""
+  private var currentCoverUrl = ""
+  private var paused = false
+
+  init {
+    activeModule = this
+  }
 
   override fun getName(): String = "OnlineTts"
 
   @ReactMethod
-  fun prepareBuiltInTtsModel(promise: Promise) {
+  fun startPlaybackService(title: String, subtitle: String, coverUrl: String, promise: Promise) {
     try {
-      val assetRoot = "sherpa-onnx/$BUILT_IN_MODEL_NAME"
-      val targetRoot = File(reactContext.filesDir, "sherpa-onnx/$BUILT_IN_MODEL_NAME")
-      val marker = File(targetRoot, ".novelfever-ready-$BUILT_IN_MODEL_VERSION")
-
-      if (!marker.exists()) {
-        if (targetRoot.exists()) {
-          targetRoot.deleteRecursively()
-        }
-        copyAssetPath(assetRoot, targetRoot)
-        marker.writeText("ok")
-      }
-
-      val result = Arguments.createMap()
-      result.putString("modelDir", targetRoot.absolutePath)
-      result.putString("modelFile", BUILT_IN_MODEL_FILE)
-      result.putString("tokensFile", "tokens.txt")
-      result.putString("dataDir", File(targetRoot, "espeak-ng-data").absolutePath)
-      promise.resolve(result)
-    } catch (err: Exception) {
-      promise.reject("BUILT_IN_TTS_MODEL_ERROR", err.message, err)
-    }
-  }
-
-  private fun copyAssetPath(assetPath: String, target: File) {
-    val children = reactContext.assets.list(assetPath).orEmpty()
-    if (children.isNotEmpty()) {
-      if (!target.exists()) {
-        target.mkdirs()
-      }
-      children.forEach { child ->
-        copyAssetPath("$assetPath/$child", File(target, child))
-      }
-      return
-    }
-
-    target.parentFile?.mkdirs()
-    reactContext.assets.open(assetPath).use { input ->
-      FileOutputStream(target).use { output ->
-        input.copyTo(output)
-      }
-    }
-  }
-
-  @ReactMethod
-  fun startPlaybackService(promise: Promise) {
-    try {
-      val intent = Intent(reactContext, TtsPlaybackService::class.java)
+      val intent = playbackServiceIntent(title, subtitle, coverUrl)
       ContextCompat.startForegroundService(reactContext, intent)
       promise.resolve(true)
     } catch (err: Exception) {
@@ -94,6 +59,50 @@ class OnlineTtsModule(
       promise.resolve(true)
     } catch (err: Exception) {
       promise.reject("TTS_SERVICE_ERROR", err.message, err)
+    }
+  }
+
+  @ReactMethod
+  fun isIgnoringBatteryOptimizations(promise: Promise) {
+    try {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        promise.resolve(true)
+        return
+      }
+      val powerManager = reactContext.getSystemService(PowerManager::class.java)
+      promise.resolve(powerManager.isIgnoringBatteryOptimizations(reactContext.packageName))
+    } catch (err: Exception) {
+      promise.reject("BATTERY_OPTIMIZATION_ERROR", err.message, err)
+    }
+  }
+
+  @ReactMethod
+  fun openBatteryOptimizationSettings(promise: Promise) {
+    try {
+      val intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+          Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${reactContext.packageName}")
+          }
+        } else {
+          Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${reactContext.packageName}")
+          }
+        }
+      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      reactContext.startActivity(intent)
+      promise.resolve(true)
+    } catch (_: Exception) {
+      try {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${reactContext.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        reactContext.startActivity(fallback)
+        promise.resolve(true)
+      } catch (err: Exception) {
+        promise.reject("BATTERY_OPTIMIZATION_ERROR", err.message, err)
+      }
     }
   }
 
@@ -151,14 +160,30 @@ class OnlineTtsModule(
   }
 
   @ReactMethod
-  fun speak(text: String, language: String, speed: Double, pitch: Double, promise: Promise) {
+  fun speak(
+    text: String,
+    language: String,
+    speed: Double,
+    pitch: Double,
+    title: String,
+    subtitle: String,
+    coverUrl: String,
+    promise: Promise,
+  ) {
     try {
       val cleanText = text.replace(Regex("\\s+"), " ").trim()
       if (cleanText.isEmpty()) {
         promise.reject("EMPTY_TEXT", "Không có nội dung để nghe.")
         return
       }
-      startServiceQuietly()
+      currentLanguage = language
+      currentSpeed = speed.toFloat()
+      currentPitch = pitch.toFloat()
+      currentTitle = title
+      currentSubtitle = subtitle
+      currentCoverUrl = coverUrl
+      paused = false
+      startServiceQuietly(title, subtitle, coverUrl)
       stopInternal()
       chunks = cleanText.chunked(170)
       chunkIndex = 0
@@ -203,6 +228,7 @@ class OnlineTtsModule(
         } catch (_: Exception) {
         }
         it.start()
+        paused = false
         promise?.resolve(true)
       }
       mediaPlayer.setOnCompletionListener {
@@ -238,6 +264,7 @@ class OnlineTtsModule(
   }
 
   private fun stopInternal() {
+    paused = false
     chunks = emptyList()
     chunkIndex = 0
     player?.run {
@@ -250,11 +277,58 @@ class OnlineTtsModule(
     player = null
   }
 
-  private fun startServiceQuietly() {
+  private fun pauseInternal() {
+    player?.takeIf { it.isPlaying }?.pause()
+    paused = true
+  }
+
+  private fun resumeInternal() {
+    player?.let {
+      if (paused) {
+        it.start()
+        paused = false
+        return
+      }
+    }
+    if (chunks.isNotEmpty()) {
+      playCurrentChunk(currentLanguage, currentSpeed, currentPitch, null, true)
+    }
+  }
+
+  private fun previousInternal() {
+    if (chunks.isEmpty()) {
+      return
+    }
+    player?.run {
+      try {
+        stop()
+      } catch (_: Exception) {
+      }
+      release()
+    }
+    player = null
+    paused = false
+    chunkIndex = (chunkIndex - 1).coerceAtLeast(0)
+    playCurrentChunk(currentLanguage, currentSpeed, currentPitch, null, true)
+  }
+
+  private fun startServiceQuietly(
+    title: String = "",
+    subtitle: String = "",
+    coverUrl: String = "",
+  ) {
     try {
-      val intent = Intent(reactContext, TtsPlaybackService::class.java)
+      val intent = playbackServiceIntent(title, subtitle, coverUrl)
       ContextCompat.startForegroundService(reactContext, intent)
     } catch (_: Exception) {
+    }
+  }
+
+  private fun playbackServiceIntent(title: String, subtitle: String, coverUrl: String): Intent {
+    return Intent(reactContext, TtsPlaybackService::class.java).apply {
+      putExtra(TtsPlaybackService.EXTRA_TITLE, title)
+      putExtra(TtsPlaybackService.EXTRA_SUBTITLE, subtitle)
+      putExtra(TtsPlaybackService.EXTRA_COVER_URL, coverUrl)
     }
   }
 
@@ -268,8 +342,22 @@ class OnlineTtsModule(
   }
 
   companion object {
-    private const val BUILT_IN_MODEL_NAME = "vits-piper-vi_VN-vivos-x_low-int8"
-    private const val BUILT_IN_MODEL_FILE = "vi_VN-vivos-x_low.onnx"
-    private const val BUILT_IN_MODEL_VERSION = "1"
+    private var activeModule: OnlineTtsModule? = null
+
+    fun stopPlaybackFromNotification() {
+      activeModule?.stopInternal()
+    }
+
+    fun pauseFromNotification() {
+      activeModule?.pauseInternal()
+    }
+
+    fun resumeFromNotification() {
+      activeModule?.resumeInternal()
+    }
+
+    fun previousFromNotification() {
+      activeModule?.previousInternal()
+    }
   }
 }

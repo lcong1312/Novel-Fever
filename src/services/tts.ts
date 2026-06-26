@@ -1,15 +1,18 @@
-import {NativeModules, Platform} from 'react-native';
-import SherpaOnnx from '@siteed/sherpa-onnx.rn';
+import {NativeModules, PermissionsAndroid, Platform} from 'react-native';
 import Tts from 'react-native-tts';
 
 export type TtsState = 'idle' | 'playing' | 'paused';
-export type TtsSource = 'online' | 'offline' | 'builtIn';
+export type TtsSource = 'online' | 'offline';
+export type TtsMetadata = {
+  title?: string;
+  subtitle?: string;
+  coverUrl?: string;
+};
 
 let state: TtsState = 'idle';
 let rate = 0.5;
 let pitch = 1;
 let source: TtsSource = 'online';
-let builtInReady = false;
 
 const nativeTts = Tts as typeof Tts & {
   getInitStatus?: () => Promise<void>;
@@ -18,12 +21,6 @@ const nativeTts = Tts as typeof Tts & {
 };
 const onlineTts = NativeModules.OnlineTts as
   | {
-      prepareBuiltInTtsModel?: () => Promise<{
-        modelDir: string;
-        modelFile: string;
-        tokensFile: string;
-        dataDir: string;
-      }>;
       getOfflineStatus?: (
         language: string,
       ) => Promise<{
@@ -33,21 +30,62 @@ const onlineTts = NativeModules.OnlineTts as
         language?: string;
         reason?: string;
       }>;
-      startPlaybackService?: () => Promise<boolean>;
+      startPlaybackService?: (
+        title: string,
+        subtitle: string,
+        coverUrl: string,
+      ) => Promise<boolean>;
       stopPlaybackService?: () => Promise<boolean>;
+      isIgnoringBatteryOptimizations?: () => Promise<boolean>;
+      openBatteryOptimizationSettings?: () => Promise<boolean>;
       speak: (
         text: string,
         language: string,
         speed: number,
         pitch: number,
+        title: string,
+        subtitle: string,
+        coverUrl: string,
       ) => Promise<boolean>;
       stop: () => Promise<boolean>;
     }
   | undefined;
 
-function startPlaybackService() {
+async function ensureNotificationPermission() {
+  if (Platform.OS !== 'android' || Number(Platform.Version) < 33) {
+    return;
+  }
+  try {
+    await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+    );
+  } catch (_err) {
+  }
+}
+
+function notificationTitle(metadata?: TtsMetadata) {
+  return metadata?.title?.trim() || 'Novel Fever đang đọc truyện';
+}
+
+function notificationSubtitle(metadata?: TtsMetadata) {
+  return metadata?.subtitle?.trim() || 'Chạm để quay lại trình đọc';
+}
+
+function notificationCoverUrl(metadata?: TtsMetadata) {
+  return metadata?.coverUrl?.trim() || '';
+}
+
+function startPlaybackService(metadata?: TtsMetadata) {
   if (Platform.OS === 'android') {
-    onlineTts?.startPlaybackService?.().catch(() => undefined);
+    ensureNotificationPermission()
+      .then(() =>
+        onlineTts?.startPlaybackService?.(
+          notificationTitle(metadata),
+          notificationSubtitle(metadata),
+          notificationCoverUrl(metadata),
+        ),
+      )
+      .catch(() => undefined);
   }
 }
 
@@ -86,57 +124,23 @@ async function ensureReady() {
   }
 }
 
-async function speakOnline(text: string) {
+async function speakOnline(text: string, metadata?: TtsMetadata) {
   if (Platform.OS !== 'android' || !onlineTts) {
     nativeTts.requestInstallEngine?.();
     throw new Error(
       'Máy chưa có bộ đọc giọng nói. Hãy cài Speech Services by Google hoặc bật Text-to-speech trong cài đặt Android.',
     );
   }
-  startPlaybackService();
-  await onlineTts.speak(text, 'vi', Math.max(0.5, rate * 2), pitch);
-  state = 'playing';
-}
-
-async function speakBuiltIn(text: string) {
-  if (Platform.OS !== 'android' || !onlineTts?.prepareBuiltInTtsModel) {
-    throw new Error('Giọng đọc tích hợp chỉ hỗ trợ Android.');
-  }
-
-  const model = await onlineTts.prepareBuiltInTtsModel();
-  if (!builtInReady) {
-    const result = await SherpaOnnx.TTS.initialize({
-      modelDir: model.modelDir,
-      ttsModelType: 'vits',
-      modelFile: model.modelFile,
-      tokensFile: model.tokensFile,
-      dataDir: model.dataDir,
-      numThreads: 2,
-      provider: 'cpu',
-      maxNumSentences: 2,
-      silenceScale: 0.35,
-    });
-    if (!result.success) {
-      throw new Error(result.error || 'Không khởi tạo được giọng đọc offline tích hợp.');
-    }
-    builtInReady = true;
-  }
-
-  await Promise.all([
-    Tts.stop().catch(() => undefined),
-    onlineTts.stop().catch(() => undefined),
-    SherpaOnnx.TTS.stopSpeech().catch(() => undefined),
-  ]);
-  startPlaybackService();
-  const result = await SherpaOnnx.TTS.generateSpeech(text.slice(0, 5000), {
-    speakerId: 0,
-    speakingRate: Math.max(0.5, Math.min(2, rate * 2)),
-    playAudio: true,
-    fileNamePrefix: 'novelfever_tts_',
-  });
-  if (!result.success) {
-    throw new Error('Không tạo được âm thanh từ giọng đọc offline tích hợp.');
-  }
+  startPlaybackService(metadata);
+  await onlineTts.speak(
+    text,
+    'vi',
+    Math.max(0.5, rate * 2),
+    pitch,
+    notificationTitle(metadata),
+    notificationSubtitle(metadata),
+    notificationCoverUrl(metadata),
+  );
   state = 'playing';
 }
 
@@ -150,22 +154,13 @@ export const tts = {
   setSource(next: TtsSource) {
     source = next;
   },
-  async speak(text: string) {
+  async speak(text: string, metadata?: TtsMetadata) {
     const readableText = text.replace(/\s+/g, ' ').trim();
     if (!readableText) {
       throw new Error('Chương này chưa có nội dung để nghe.');
     }
     if (source === 'online') {
-      await speakOnline(readableText);
-      return;
-    }
-    if (source === 'builtIn') {
-      try {
-        await speakBuiltIn(readableText);
-      } catch (err) {
-        source = 'online';
-        await speakOnline(readableText);
-      }
+      await speakOnline(readableText, metadata);
       return;
     }
 
@@ -174,7 +169,7 @@ export const tts = {
     } catch (err) {
       if (Platform.OS === 'android') {
         source = 'online';
-        await speakOnline(readableText);
+        await speakOnline(readableText, metadata);
         return;
       }
       throw err;
@@ -182,12 +177,11 @@ export const tts = {
     await Promise.all([
       Tts.stop().catch(() => undefined),
       onlineTts?.stop?.().catch(() => undefined),
-      SherpaOnnx.TTS.stopSpeech().catch(() => undefined),
     ]);
     await Tts.setDefaultLanguage('vi-VN').catch(() => undefined);
     await Tts.setDefaultRate(rate).catch(() => undefined);
     await Tts.setDefaultPitch(pitch).catch(() => undefined);
-    startPlaybackService();
+    startPlaybackService(metadata);
     await Promise.resolve(Tts.speak(readableText.slice(0, 30000)));
     state = 'playing';
   },
@@ -195,7 +189,6 @@ export const tts = {
     await Promise.all([
       Tts.stop().catch(() => undefined),
       onlineTts?.stop?.().catch(() => undefined),
-      SherpaOnnx.TTS.stopSpeech().catch(() => undefined),
     ]);
     stopPlaybackService();
     state = 'paused';
@@ -207,7 +200,6 @@ export const tts = {
     await Promise.all([
       Tts.stop().catch(() => undefined),
       onlineTts?.stop?.().catch(() => undefined),
-      SherpaOnnx.TTS.stopSpeech().catch(() => undefined),
     ]);
     stopPlaybackService();
     state = 'idle';
@@ -219,5 +211,17 @@ export const tts = {
   setPitch(next: number) {
     pitch = next;
     Tts.setDefaultPitch(next).catch(() => undefined);
+  },
+  async isBatteryOptimizationDisabled() {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+    return onlineTts?.isIgnoringBatteryOptimizations?.() ?? false;
+  },
+  async openBackgroundPlaybackSettings() {
+    if (Platform.OS !== 'android') {
+      return false;
+    }
+    return onlineTts?.openBatteryOptimizationSettings?.() ?? false;
   },
 };

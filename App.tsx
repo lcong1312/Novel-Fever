@@ -1,5 +1,5 @@
-import React, {useState} from 'react';
-import {View} from 'react-native';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
+import {BackHandler, View} from 'react-native';
 import {BookListScreen} from './src/screen/BookListScreen';
 import {ContentsScreen} from './src/screen/ContentsScreen';
 import {DetailScreen} from './src/screen/DetailScreen';
@@ -16,10 +16,52 @@ import type {Screen} from './src/types';
 
 export default function App(): React.JSX.Element {
   const [screen, setScreen] = useState<Screen>({name: 'explore'});
+  const [screenHistory, setScreenHistory] = useState<Screen[]>([]);
+  const screenRef = useRef<Screen>(screen);
+  const screenHistoryRef = useRef<Screen[]>([]);
   const [lastBookListProps, setLastBookListProps] = useState<{
     sort?: string;
     title?: string;
   } | null>(null);
+
+  useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
+
+  useEffect(() => {
+    screenHistoryRef.current = screenHistory;
+  }, [screenHistory]);
+
+  const navigate = useCallback((nextScreen: Screen) => {
+    const current = screenRef.current;
+    if (JSON.stringify(current) === JSON.stringify(nextScreen)) {
+      return;
+    }
+    setScreenHistory(history => [...history, current].slice(-30));
+    setScreen(nextScreen);
+  }, []);
+
+  const goBack = useCallback(() => {
+    const history = screenHistoryRef.current;
+    const previous = history[history.length - 1];
+    if (!previous) {
+      if (screenRef.current.name !== 'explore') {
+        setScreen({name: 'explore'});
+      }
+      return true;
+    }
+    setScreenHistory(history.slice(0, -1));
+    setScreen(previous);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      goBack,
+    );
+    return () => subscription.remove();
+  }, [goBack]);
 
   if (screen.name === 'bookList') {
     if (
@@ -33,13 +75,13 @@ export default function App(): React.JSX.Element {
 
   function renderOverlay() {
     if (screen.name === 'search') {
-      return <SearchScreen setScreen={setScreen} />;
+      return <SearchScreen setScreen={navigate} />;
     }
     if (screen.name === 'detail') {
       return (
         <DetailScreen
           bookId={screen.bookId}
-          setScreen={setScreen}
+          setScreen={navigate}
           backScreen={screen.backScreen}
           initialChapterId={screen.initialChapterId}
         />
@@ -52,7 +94,7 @@ export default function App(): React.JSX.Element {
       return (
         <ContentsScreen
           bookId={screen.bookId}
-          setScreen={setScreen}
+          setScreen={navigate}
           backScreen={screen.backScreen}
         />
       );
@@ -62,7 +104,7 @@ export default function App(): React.JSX.Element {
         <TtsScreen
           bookId={screen.bookId}
           chapterId={screen.chapterId}
-          setScreen={setScreen}
+          setScreen={navigate}
           startPlaying={screen.startPlaying}
         />
       );
@@ -72,22 +114,22 @@ export default function App(): React.JSX.Element {
         <ReaderScreen
           bookId={screen.bookId}
           chapterId={screen.chapterId}
-          setScreen={setScreen}
+          setScreen={navigate}
           backScreen={screen.backScreen}
         />
       );
     }
     if (screen.name === 'library') {
-      return <LibraryScreen setScreen={setScreen} />;
+      return <LibraryScreen setScreen={navigate} />;
     }
     if (screen.name === 'ranking') {
-      return <RankingScreen setScreen={setScreen} />;
+      return <RankingScreen setScreen={navigate} />;
     }
     if (screen.name === 'profile' || screen.name === 'login') {
-      return <ProfileScreen setScreen={setScreen} />;
+      return <ProfileScreen setScreen={navigate} />;
     }
     if (screen.name === 'settings') {
-      return <SettingsScreen setScreen={setScreen} />;
+      return <SettingsScreen setScreen={navigate} />;
     }
     if (
       [
@@ -126,9 +168,9 @@ export default function App(): React.JSX.Element {
         'suggest',
       ].includes(screen.name)
     ) {
-      return <FeatureScreen screen={screen as never} setScreen={setScreen} />;
+      return <FeatureScreen screen={screen as never} setScreen={navigate} />;
     }
-    return <ExploreScreen setScreen={setScreen} />;
+    return <ExploreScreen setScreen={navigate} />;
   }
 
   return (
@@ -142,7 +184,7 @@ export default function App(): React.JSX.Element {
               : {display: 'none', height: 0, width: 0}
           }>
           <BookListScreen
-            setScreen={setScreen}
+            setScreen={navigate}
             initialSort={lastBookListProps.sort}
             initialTitle={lastBookListProps.title}
           />

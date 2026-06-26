@@ -2,6 +2,7 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Image,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -51,6 +52,7 @@ export function TtsScreen({
   const [loading, setLoading] = useState(true);
   const [chaptersLoading, setChaptersLoading] = useState(true);
   const [source, setSource] = useState<TtsSource>(tts.source);
+  const [batteryOptimized, setBatteryOptimized] = useState(false);
   const [progressWidth, setProgressWidth] = useState(0);
   const [sleepMinutes, setSleepMinutes] = useState(0);
   const [sleepLeft, setSleepLeft] = useState(0);
@@ -113,9 +115,7 @@ export function TtsScreen({
           }
           setSettings(savedSettings);
           const nextSource: TtsSource =
-            savedSource === 'offline' || savedSource === 'builtIn'
-              ? savedSource
-              : 'online';
+            savedSource === 'offline' ? 'offline' : 'online';
           setSource(nextSource);
           tts.setSource(nextSource);
           setBook(offlineBooks.find(item => item.id === bookId));
@@ -145,7 +145,13 @@ export function TtsScreen({
         setLoading(false);
       });
 
-    getChapters(bookId)
+    getOfflineChapters(bookId)
+      .then(offlineChapters => {
+        if (offlineChapters.length > 0) {
+          return offlineChapters;
+        }
+        return getChapters(bookId);
+      })
       .then(value => {
         if (alive && value.length > 0) {
           setChapters(value.sort((a, b) => a.index - b.index));
@@ -166,6 +172,16 @@ export function TtsScreen({
       tts.stop().catch(() => undefined);
     };
   }, [bookId, chapterId]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') {
+      return;
+    }
+    tts
+      .isBatteryOptimizationDisabled()
+      .then(disabled => setBatteryOptimized(!disabled))
+      .catch(() => setBatteryOptimized(true));
+  }, [settingsOpen]);
 
   useEffect(() => {
     if (state !== 'playing') {
@@ -226,7 +242,11 @@ export function TtsScreen({
   }
 
   async function playFrom(nextElapsed = elapsed) {
-    await tts.speak(textFromElapsed(nextElapsed));
+    await tts.speak(textFromElapsed(nextElapsed), {
+      title: chapter?.title || 'Đang đọc truyện',
+      subtitle: book?.title || 'Novel Fever',
+      coverUrl: book?.coverUrl,
+    });
     setState('playing');
   }
 
@@ -284,6 +304,18 @@ export function TtsScreen({
             : 'Không đổi được nguồn nghe trên máy này.',
         );
       }
+    }
+  }
+
+  async function openBackgroundPlaybackSettings() {
+    try {
+      await tts.openBackgroundPlaybackSettings();
+      setMessage(
+        'Hãy chọn Không tối ưu pin/Không giới hạn và cho phép chạy nền để nghe khi tắt màn hình.',
+      );
+    } catch (err) {
+      console.warn('Cannot open background playback settings:', err);
+      setMessage('Không mở được cài đặt pin trên máy này.');
     }
   }
 
@@ -558,7 +590,6 @@ export function TtsScreen({
             <Text style={styles.ttsSettingLabel}>Nguồn nghe</Text>
             <View style={styles.ttsSourceRow}>
               {[
-                ['builtIn', 'Tích hợp offline'],
                 ['online', 'Google (Online)'],
                 ['offline', 'Máy (Offline)'],
               ].map(([id, label]) => (
@@ -579,6 +610,20 @@ export function TtsScreen({
                 </Pressable>
               ))}
             </View>
+            {Platform.OS === 'android' ? (
+              <>
+                <Text style={styles.ttsSettingLabel}>Chạy nền</Text>
+                <Pressable
+                  style={styles.ttsBackgroundButton}
+                  onPress={openBackgroundPlaybackSettings}>
+                  <Text style={styles.ttsBackgroundButtonText}>
+                    {batteryOptimized
+                      ? 'Mở cài đặt pin để cho phép chạy nền'
+                      : 'Đã tắt tối ưu pin cho app'}
+                  </Text>
+                </Pressable>
+              </>
+            ) : null}
             <Text style={styles.ttsSettingLabel}>
               Tốc độ {(settings.ttsRate * 2).toFixed(1)}x
             </Text>

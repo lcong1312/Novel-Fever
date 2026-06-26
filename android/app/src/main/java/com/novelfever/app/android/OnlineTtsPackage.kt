@@ -8,7 +8,10 @@ import com.facebook.react.uimanager.ViewManager
 class OnlineTtsPackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext,
-  ): List<NativeModule> = listOf(OnlineTtsModule(reactContext))
+  ): List<NativeModule> = listOf(
+    OnlineTtsModule(reactContext),
+    ChapterFileStorageModule(reactContext),
+  )
 
   override fun createViewManagers(
     reactContext: ReactApplicationContext,

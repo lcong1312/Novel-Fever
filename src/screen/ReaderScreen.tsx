@@ -5,10 +5,17 @@ import {
   SafeAreaView,
   ScrollView,
   Text,
+  TextInput,
   TextStyle,
   View,
 } from 'react-native';
 import {getBook, getChapter, getChapters, syncReading} from '../services/api';
+import {
+  chapterDownloadLimitPerDay,
+  getChapterDownloadQuota,
+  refundChapterDownloads,
+  reserveChapterDownloads,
+} from '../services/downloadQuota';
 import {
   getAnyScreenCache,
   isScreenCacheFresh,
@@ -71,6 +78,11 @@ export function ReaderScreen({
   const [activeTab, setActiveTab] = useState<'info' | 'settings'>('info');
   const [sliderWidth, setSliderWidth] = useState(0);
   const [ttsState, setTtsState] = useState<TtsState>('idle');
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [downloadFrom, setDownloadFrom] = useState('1');
+  const [downloadTo, setDownloadTo] = useState('1');
+  const [downloadBusy, setDownloadBusy] = useState(false);
+  const [downloadStatus, setDownloadStatus] = useState('');
 
   async function updateSettings(next: ReaderSettings) {
     setReaderSettings(next);
@@ -216,15 +228,18 @@ export function ReaderScreen({
         const reusableChapter = cachedChapter || localChapter;
 
         if (reusableChapter) {
+          const reusableChapterList = localChapterList.length
+            ? localChapterList
+            : [reusableChapter];
           await applyChapter({
             chapterValue: reusableChapter,
-            chapterList: localChapterList,
+            chapterList: reusableChapterList,
             settingsValue,
             token,
             persistChapter: false,
           });
 
-          if (!localChapterList.length && !isScreenCacheFresh(cacheKey)) {
+          if (!offlineChapterList.length && !isScreenCacheFresh(cacheKey)) {
             getChapters(bookId)
               .then(async value => {
                 const sorted = value.sort((a, b) => a.index - b.index);
@@ -242,7 +257,7 @@ export function ReaderScreen({
         }
 
         setLoading(true);
-        const [bookValue, chapterList, chapterValue] = await Promise.all([
+        const [bookValue, chapterList] = await Promise.all([
           getBook(bookId).catch(async err => {
             console.error('Error loading reader book:', err);
             return (await getOfflineBooks()).find(item => item.id === bookId);
@@ -251,8 +266,11 @@ export function ReaderScreen({
             console.error('Error loading chapters:', err);
             return getOfflineChapters(bookId);
           }),
-          getChapter(bookId, chapterId, token || undefined),
         ]);
+        const offlineAfterList = await getOfflineChapter(chapterId);
+        const chapterValue = offlineAfterList?.content
+          ? offlineAfterList
+          : await getChapter(bookId, chapterId, token || undefined);
 
         await applyChapter({
           chapterValue,
@@ -293,6 +311,162 @@ export function ReaderScreen({
   );
   const content = chapter?.content || 'Chưa có nội dung chương.';
 
+  const openNextChapterIfAtBottom = useCallback(
+    ({
+      contentOffset,
+      contentSize,
+      layoutMeasurement,
+    }: {
+      contentOffset: {y: number};
+      contentSize: {height: number};
+      layoutMeasurement: {height: number};
+    }) => {
+      const paddingToBottom = 36;
+      const isScrollable = contentSize.height > layoutMeasurement.height + 4;
+      const isAtBottom =
+        layoutMeasurement.height + contentOffset.y >=
+        contentSize.height - paddingToBottom;
+
+      if (
+        isScrollable &&
+        isAtBottom &&
+        !loading &&
+        !isNavigatingRef.current
+      ) {
+        const nextChapter = chapters[currentIndex + 1];
+        if (nextChapter) {
+          isNavigatingRef.current = true;
+          setScreen({
+            name: 'reader',
+            bookId,
+            chapterId: nextChapter.id,
+            backScreen,
+          });
+        }
+      }
+    },
+    [backScreen, bookId, chapters, currentIndex, loading, setScreen],
+  );
+
+  function openDownloadDialog() {
+    const from = currentIndex + 1 || 1;
+    const to = Math.min(
+      chapters.length || from,
+      from + chapterDownloadLimitPerDay - 1,
+    );
+    setDownloadFrom(String(from));
+    setDownloadTo(String(to));
+    setDownloadStatus('');
+    setDownloadOpen(true);
+  }
+
+  async function ensureChapterList() {
+    if (chapters.length > 0) {
+      return chapters;
+    }
+    const nextChapters = await getChapters(bookId);
+    const sorted = nextChapters.sort((a, b) => a.index - b.index);
+    await saveChapters(sorted);
+    setChapters(sorted);
+    patchScreenCache<ReaderCache>(cacheKey, {chapters: sorted});
+    return sorted;
+  }
+
+  async function downloadChapterRange() {
+    if (downloadBusy) {
+      return;
+    }
+    const from = Math.max(1, Number(downloadFrom) || 0);
+    const to = Math.max(1, Number(downloadTo) || 0);
+    if (from > to) {
+      setDownloadStatus('Khoảng chương chưa hợp lệ.');
+      return;
+    }
+
+    setDownloadBusy(true);
+    setDownloadStatus('Đang chuẩn bị tải...');
+    setDownloadOpen(false);
+    setPanelOpen(false);
+    let reserved = 0;
+    let completed = 0;
+    try {
+      const chapterList = await ensureChapterList();
+      const selected = chapterList.slice(from - 1, to);
+      if (!selected.length) {
+        setDownloadStatus('Không tìm thấy chương trong khoảng này.');
+        setDownloadBusy(false);
+        return;
+      }
+
+      const token = await getAuthToken();
+      const firstQuota = await getChapterDownloadQuota();
+      let remainingToday = firstQuota.remaining;
+      let deferredFrom: Chapter | undefined;
+      let checked = 0;
+
+      for (const item of selected) {
+        checked += 1;
+        const offline = await getOfflineChapter(item.id);
+        if (offline?.content?.trim()) {
+          continue;
+        }
+
+        if (remainingToday <= 0) {
+          deferredFrom = item;
+          break;
+        }
+
+        const quota = await reserveChapterDownloads(1);
+        if (quota.allowed <= 0) {
+          deferredFrom = item;
+          break;
+        }
+        reserved += 1;
+        remainingToday = quota.remaining;
+        setDownloadStatus(
+          `Đang tải ${completed}/${quota.limit}: ${
+            item.title || `Chương ${item.index}`
+          }`,
+        );
+        const fullChapter = await getChapter(bookId, item.id, token || undefined);
+        await saveChapter({
+          ...item,
+          ...fullChapter,
+          downloadedAt: new Date().toISOString(),
+        });
+        completed += 1;
+        setDownloadStatus(
+          `Đang tải ${completed}/${quota.limit}: ${
+            item.title || `Chương ${item.index}`
+          }`,
+        );
+      }
+
+      if (deferredFrom) {
+        setDownloadStatus(
+          `Đã tải ${completed}/${chapterDownloadLimitPerDay}. Hôm nay đã đủ giới hạn, ngày mai tải tiếp từ chương ${
+            deferredFrom.index || from + checked - 1
+          }.`,
+        );
+      } else if (completed === 0) {
+        setDownloadStatus('Các chương trong khoảng này đã có sẵn offline.');
+      } else {
+        setDownloadStatus(`Đã tải xong ${completed} chương để đọc offline.`);
+      }
+    } catch (err) {
+      const unused = Math.max(0, reserved - completed);
+      if (unused > 0) {
+        await refundChapterDownloads(unused);
+      }
+      console.error('Error downloading chapters:', err);
+      setDownloadStatus(
+        err instanceof Error ? err.message : 'Tải chương thất bại.',
+      );
+    } finally {
+      setDownloadBusy(false);
+    }
+  }
+
   const toggleTts = useCallback(async () => {
     try {
       if (ttsState === 'playing') {
@@ -302,7 +476,10 @@ export function ReaderScreen({
       }
       tts.setRate(settings.ttsRate);
       tts.setPitch(settings.ttsPitch);
-      await tts.speak(content);
+      await tts.speak(content, {
+        title: chapter?.title || 'Đang đọc truyện',
+        subtitle: 'Novel Fever',
+      });
       setTtsState('playing');
     } catch (err) {
       console.error('Error toggling TTS:', err);
@@ -364,10 +541,6 @@ export function ReaderScreen({
           onScroll={event => {
             const {layoutMeasurement, contentOffset, contentSize} =
               event.nativeEvent;
-            const paddingToBottom = 50;
-            const isAtBottom =
-              layoutMeasurement.height + contentOffset.y >=
-              contentSize.height - paddingToBottom;
 
             saveProgress({
               bookId,
@@ -383,25 +556,18 @@ export function ReaderScreen({
               settings,
               scrollOffset: contentOffset.y,
             });
-
-            if (
-              isAtBottom &&
-              !loading &&
-              !isNavigatingRef.current &&
-              contentOffset.y > 0
-            ) {
-              const nextChapter = chapters[currentIndex + 1];
-              if (nextChapter) {
-                isNavigatingRef.current = true;
-                setScreen({
-                  name: 'reader',
-                  bookId,
-                  chapterId: nextChapter.id,
-                  backScreen,
-                });
-              }
-            }
-          }}>
+            openNextChapterIfAtBottom({
+              contentOffset,
+              contentSize,
+              layoutMeasurement,
+            });
+          }}
+          onScrollEndDrag={event =>
+            openNextChapterIfAtBottom(event.nativeEvent)
+          }
+          onMomentumScrollEnd={event =>
+            openNextChapterIfAtBottom(event.nativeEvent)
+          }>
           <Pressable onPress={() => setPanelOpen(true)} onLongPress={() => {}}>
             <Text style={[styles.readerHeading, {color: palette.text}]}>
               {chapter?.title || 'Đang mở chương'}
@@ -505,7 +671,7 @@ export function ReaderScreen({
                     </View>
                   </View>
                   {[
-                    ['reload', 'Tải lại nội dung'],
+                    ['download', 'Tải truyện'],
                     ['comment', 'Bình luận (889)'],
                     ['info', 'Thông tin truyện'],
                   ].map(([icon, label]) => (
@@ -513,7 +679,9 @@ export function ReaderScreen({
                       key={label}
                       style={styles.sheetRow}
                       onPress={() => {
-                        if (icon === 'comment') {
+                        if (icon === 'download') {
+                          openDownloadDialog();
+                        } else if (icon === 'comment') {
                           setScreen({name: 'comments', bookId, chapterId});
                         } else if (icon === 'info') {
                           setScreen(backScreen || {name: 'detail', bookId});
@@ -717,6 +885,85 @@ export function ReaderScreen({
               )}
             </ScrollView>
           </View>
+        </View>
+      ) : null}
+      {downloadOpen ? (
+        <View style={styles.readerDownloadOverlay}>
+          <Pressable
+            style={styles.readerDownloadDim}
+            onPress={() => {
+              if (!downloadBusy) {
+                setDownloadOpen(false);
+              }
+            }}
+          />
+          <View style={styles.readerDownloadDialog}>
+            <Text style={styles.readerDownloadTitle}>Tải truyện offline</Text>
+            <Text style={styles.readerDownloadHint}>
+              Mỗi ngày tải tối đa {chapterDownloadLimitPerDay} chương. Nếu vượt
+              giới hạn, app sẽ báo chương cần tải tiếp vào ngày mai.
+            </Text>
+            <View style={styles.readerDownloadInputs}>
+              <View style={styles.readerDownloadInputBlock}>
+                <Text style={styles.readerDownloadLabel}>Từ chương</Text>
+                <TextInput
+                  style={styles.readerDownloadInput}
+                  keyboardType="number-pad"
+                  value={downloadFrom}
+                  editable={!downloadBusy}
+                  onChangeText={value =>
+                    setDownloadFrom(value.replace(/[^0-9]/g, '').slice(0, 5))
+                  }
+                />
+              </View>
+              <View style={styles.readerDownloadInputBlock}>
+                <Text style={styles.readerDownloadLabel}>Đến chương</Text>
+                <TextInput
+                  style={styles.readerDownloadInput}
+                  keyboardType="number-pad"
+                  value={downloadTo}
+                  editable={!downloadBusy}
+                  onChangeText={value =>
+                    setDownloadTo(value.replace(/[^0-9]/g, '').slice(0, 5))
+                  }
+                />
+              </View>
+            </View>
+            {downloadStatus ? (
+              <Text style={styles.readerDownloadStatus}>{downloadStatus}</Text>
+            ) : null}
+            <View style={styles.readerDownloadActions}>
+              <Pressable
+                style={styles.readerDownloadCancel}
+                disabled={downloadBusy}
+                onPress={() => setDownloadOpen(false)}>
+                <Text style={styles.readerDownloadCancelText}>Đóng</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.readerDownloadConfirm,
+                  downloadBusy && styles.readerDownloadDisabled,
+                ]}
+                disabled={downloadBusy}
+                onPress={downloadChapterRange}>
+                <Text style={styles.readerDownloadConfirmText}>
+                  {downloadBusy ? 'Đang tải...' : 'Tải'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      ) : null}
+      {!downloadOpen && downloadStatus ? (
+        <View style={styles.readerDownloadToast}>
+          <Text style={styles.readerDownloadToastText} numberOfLines={2}>
+            {downloadStatus}
+          </Text>
+          {!downloadBusy ? (
+            <Pressable onPress={() => setDownloadStatus('')}>
+              <Text style={styles.readerDownloadToastClose}>Đóng</Text>
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
     </SafeAreaView>

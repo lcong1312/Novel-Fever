@@ -50,29 +50,28 @@ export function ContentsScreen({
       };
     }
 
-    getOfflineChapters(bookId)
-      .then(value => {
-        if (!alive || value.length === 0) {
-          return;
-        }
-        setChapters(value);
-        setLoading(false);
-        patchScreenCache<ContentsCache>(cacheKey, {
-          chapters: value,
-          message: '',
-        });
-      })
-      .catch(err => {
-        console.error('Error loading offline chapters:', err);
-      });
-
     setLoading(!hasCached && chapters.length === 0);
     if (!chapters.length) {
       setMessage('');
     }
-    getChapters(bookId)
+    getOfflineChapters(bookId)
       .then(value => {
-        if (alive) {
+        if (!alive) {
+          return [];
+        }
+        if (value.length > 0) {
+          setChapters(value);
+          setLoading(false);
+          patchScreenCache<ContentsCache>(cacheKey, {
+            chapters: value,
+            message: '',
+          });
+          return [];
+        }
+        return getChapters(bookId);
+      })
+      .then(value => {
+        if (alive && value.length > 0) {
           saveChapters(value).catch(err => {
             console.error('Error saving chapters offline:', err);
           });

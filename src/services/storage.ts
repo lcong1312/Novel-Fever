@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {NativeModules, Platform} from 'react-native';
 import type {
   Book,
   Chapter,
@@ -7,9 +8,25 @@ import type {
   User,
 } from '../types';
 
+type ChapterPayload = Pick<Chapter, 'content' | 'encryptedContent'>;
+
+const nativeChapterFileStorage = NativeModules.ChapterFileStorage as
+  | {
+      writeChapter: (
+        chapterId: string,
+        content?: string | null,
+        encryptedContent?: string | null,
+      ) => Promise<boolean>;
+      readChapter: (chapterId: string) => Promise<ChapterPayload>;
+      deleteChapter: (chapterId: string) => Promise<boolean>;
+    }
+  | undefined;
+
 const KEYS = {
   books: 'novelfever.books',
   chapters: 'novelfever.chapters',
+  chapterIds: 'novelfever.chapterIds',
+  chapterPrefix: 'novelfever.chapter.',
   progress: 'novelfever.progress',
   settings: 'novelfever.settings',
   authToken: 'novelfever.authToken',
@@ -33,28 +50,120 @@ export const defaultSettings: ReaderSettings = {
 };
 
 async function getMap<T>(key: string) {
-  const raw = await AsyncStorage.getItem(key);
-  return raw ? (JSON.parse(raw) as Record<string, T>) : {};
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as Record<string, T>) : {};
+  } catch (err) {
+    if (key === KEYS.chapters) {
+      await AsyncStorage.removeItem(KEYS.chapters).catch(() => undefined);
+      return {};
+    }
+    throw err;
+  }
 }
 
 async function setMap<T>(key: string, value: Record<string, T>) {
   await AsyncStorage.setItem(key, JSON.stringify(value));
 }
 
+async function getJson<T>(key: string) {
+  try {
+    const raw = await AsyncStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : undefined;
+  } catch (err) {
+    if (key === KEYS.chapters || key.startsWith(KEYS.chapterPrefix)) {
+      await AsyncStorage.removeItem(key).catch(() => undefined);
+      return undefined;
+    }
+    throw err;
+  }
+}
+
+function chapterKey(chapterId: string) {
+  return `${KEYS.chapterPrefix}${chapterId}`;
+}
+
+async function getChapterIds() {
+  return (await getJson<string[]>(KEYS.chapterIds)) || [];
+}
+
+async function saveChapterIds(ids: string[]) {
+  await AsyncStorage.setItem(KEYS.chapterIds, JSON.stringify([...new Set(ids)]));
+}
+
+async function dropLegacyChapterStore() {
+  await AsyncStorage.removeItem(KEYS.chapters).catch(() => undefined);
+}
+
+async function getStoredChapter(chapterId: string) {
+  const chapter = await getJson<Chapter>(chapterKey(chapterId));
+  if (!chapter) {
+    return undefined;
+  }
+  return hydrateChapterPayload(chapter);
+}
+
+async function getStoredChapterMetadata(chapterId: string) {
+  return getJson<Chapter>(chapterKey(chapterId));
+}
+
+function stripChapterPayload(chapter: Chapter, payloadStored = false): Chapter {
+  if (!payloadStored && Platform.OS !== 'android') {
+    return chapter;
+  }
+  const {content, encryptedContent, ...metadata} = chapter;
+  return metadata;
+}
+
+async function hydrateChapterPayload(chapter: Chapter) {
+  if (Platform.OS !== 'android' || !nativeChapterFileStorage) {
+    return chapter;
+  }
+  try {
+    const payload = await nativeChapterFileStorage.readChapter(chapter.id);
+    return {
+      ...chapter,
+      content: payload.content ?? chapter.content,
+      encryptedContent: payload.encryptedContent ?? chapter.encryptedContent,
+    };
+  } catch (_err) {
+    return chapter;
+  }
+}
+
+async function writeChapterPayload(chapter: Chapter) {
+  if (chapter.content === undefined && chapter.encryptedContent === undefined) {
+    return false;
+  }
+  if (Platform.OS !== 'android') {
+    return false;
+  }
+  if (!nativeChapterFileStorage) {
+    throw new Error(
+      'Bản app hiện tại chưa có bộ lưu chương offline mới. Hãy build/cài lại app rồi tải lại chương.',
+    );
+  }
+  await nativeChapterFileStorage.writeChapter(
+    chapter.id,
+    chapter.content ?? null,
+    chapter.encryptedContent ?? null,
+  );
+  return true;
+}
+
 export async function removeLegacyDemoData() {
-  const [books, chapters, progress] = await Promise.all([
+  const [books, progress] = await Promise.all([
     getMap<Book>(KEYS.books),
-    getMap<Chapter>(KEYS.chapters),
     getMap<ReadingProgress>(KEYS.progress),
   ]);
 
   delete books[LEGACY_DEMO_BOOK_ID];
-  delete chapters[LEGACY_DEMO_CHAPTER_ID];
   delete progress[LEGACY_DEMO_BOOK_ID];
 
   await Promise.all([
     setMap(KEYS.books, books),
-    setMap(KEYS.chapters, chapters),
+    deleteOfflineChapter(LEGACY_DEMO_CHAPTER_ID),
+    dropLegacyChapterStore(),
     setMap(KEYS.progress, progress),
   ]);
 }
@@ -96,6 +205,7 @@ export async function clearLocalLibraryData() {
   await Promise.all([
     setMap<Book>(KEYS.books, {}),
     setMap<ReadingProgress>(KEYS.progress, {}),
+    dropLegacyChapterStore(),
     clearLibrarySyncPending(),
   ]);
 }
@@ -150,31 +260,51 @@ export async function removeFavoriteBook(bookId: string) {
 }
 
 export async function saveChapter(chapter: Chapter) {
-  const chapters = await getMap<Chapter>(KEYS.chapters);
-  const current = chapters[chapter.id];
-  chapters[chapter.id] = {
+  await dropLegacyChapterStore();
+  const current = await getStoredChapter(chapter.id);
+  const next = {
     ...current,
     ...chapter,
     content: chapter.content ?? current?.content,
     encryptedContent: chapter.encryptedContent ?? current?.encryptedContent,
     downloadedAt: chapter.downloadedAt ?? current?.downloadedAt,
   };
-  await setMap(KEYS.chapters, chapters);
+  const payloadStored = await writeChapterPayload(next);
+  const metadata = stripChapterPayload(next, payloadStored);
+  const ids = await getChapterIds();
+  await Promise.all([
+    AsyncStorage.setItem(chapterKey(chapter.id), JSON.stringify(metadata)),
+    saveChapterIds([...ids, chapter.id]),
+  ]);
 }
 
 export async function saveChapters(nextChapters: Chapter[]) {
-  const chapters = await getMap<Chapter>(KEYS.chapters);
-  nextChapters.forEach(chapter => {
-    const current = chapters[chapter.id];
-    chapters[chapter.id] = {
+  await dropLegacyChapterStore();
+  const ids = await getChapterIds();
+  const nextIds = [...ids];
+  const pairs: [string, string][] = [];
+
+  for (const chapter of nextChapters) {
+    const current = await getStoredChapterMetadata(chapter.id);
+    const next = {
       ...current,
       ...chapter,
       content: chapter.content ?? current?.content,
       encryptedContent: chapter.encryptedContent ?? current?.encryptedContent,
       downloadedAt: chapter.downloadedAt ?? current?.downloadedAt,
     };
-  });
-  await setMap(KEYS.chapters, chapters);
+    const payloadStored = await writeChapterPayload(next);
+    nextIds.push(chapter.id);
+    pairs.push([
+      chapterKey(chapter.id),
+      JSON.stringify(stripChapterPayload(next, payloadStored)),
+    ]);
+  }
+
+  await Promise.all([
+    pairs.length ? AsyncStorage.multiSet(pairs) : Promise.resolve(),
+    saveChapterIds(nextIds),
+  ]);
 }
 
 export async function getOfflineBooks() {
@@ -203,19 +333,55 @@ export async function getHistoryBooks() {
 }
 
 export async function getOfflineChapter(chapterId: string) {
-  return (await getMap<Chapter>(KEYS.chapters))[chapterId];
+  return getStoredChapter(chapterId);
 }
 
 export async function getOfflineChapters(bookId: string) {
-  return Object.values(await getMap<Chapter>(KEYS.chapters)).filter(
-    chapter => chapter.bookId === bookId,
-  );
+  const ids = await getChapterIds();
+  const chapters: Chapter[] = [];
+  const cleanup: Promise<unknown>[] = [];
+  for (let index = 0; index < ids.length; index += 100) {
+    const batch = ids.slice(index, index + 100);
+    const rows = await AsyncStorage.multiGet(batch.map(chapterKey));
+    rows.forEach(([, value]) => {
+      if (!value) {
+        return;
+      }
+      try {
+        const chapter = JSON.parse(value) as Chapter;
+        if (chapter.content !== undefined || chapter.encryptedContent !== undefined) {
+          cleanup.push(
+            writeChapterPayload(chapter)
+              .then(() =>
+                AsyncStorage.setItem(
+                  chapterKey(chapter.id),
+                  JSON.stringify(stripChapterPayload(chapter, true)),
+                ),
+              )
+              .catch(() => undefined),
+          );
+        }
+        if (chapter.bookId === bookId) {
+          chapters.push(stripChapterPayload(chapter, false));
+        }
+      } catch (_err) {
+      }
+    });
+  }
+  if (cleanup.length) {
+    Promise.all(cleanup).catch(() => undefined);
+  }
+
+  return chapters;
 }
 
 export async function deleteOfflineChapter(chapterId: string) {
-  const chapters = await getMap<Chapter>(KEYS.chapters);
-  delete chapters[chapterId];
-  await setMap(KEYS.chapters, chapters);
+  const ids = await getChapterIds();
+  await Promise.all([
+    AsyncStorage.removeItem(chapterKey(chapterId)),
+    nativeChapterFileStorage?.deleteChapter(chapterId).catch(() => undefined),
+    saveChapterIds(ids.filter(id => id !== chapterId)),
+  ]);
 }
 
 export async function saveProgress(progress: ReadingProgress) {
