@@ -5,8 +5,10 @@ import type {
   Chapter,
   ReaderSettings,
   ReadingProgress,
+  TtsProgress,
   User,
 } from '../types';
+import {decryptNovelFeverContent} from './decrypt';
 
 type ChapterPayload = Pick<Chapter, 'content' | 'encryptedContent'>;
 
@@ -28,6 +30,7 @@ const KEYS = {
   chapterIds: 'novelfever.chapterIds',
   chapterPrefix: 'novelfever.chapter.',
   progress: 'novelfever.progress',
+  ttsProgress: 'novelfever.ttsProgress',
   settings: 'novelfever.settings',
   authToken: 'novelfever.authToken',
   currentUser: 'novelfever.currentUser',
@@ -116,19 +119,32 @@ function stripChapterPayload(chapter: Chapter, payloadStored = false): Chapter {
 }
 
 async function hydrateChapterPayload(chapter: Chapter) {
-  if (Platform.OS !== 'android' || !nativeChapterFileStorage) {
-    return chapter;
+  let hydrated = chapter;
+  if (Platform.OS === 'android' && nativeChapterFileStorage) {
+    try {
+      const payload = await nativeChapterFileStorage.readChapter(chapter.id);
+      hydrated = {
+        ...chapter,
+        content: payload.content ?? chapter.content,
+        encryptedContent: payload.encryptedContent ?? chapter.encryptedContent,
+      };
+    } catch (_err) {
+      hydrated = chapter;
+    }
   }
-  try {
-    const payload = await nativeChapterFileStorage.readChapter(chapter.id);
-    return {
-      ...chapter,
-      content: payload.content ?? chapter.content,
-      encryptedContent: payload.encryptedContent ?? chapter.encryptedContent,
-    };
-  } catch (_err) {
-    return chapter;
+
+  if (!hydrated.content?.trim() && hydrated.encryptedContent?.trim()) {
+    try {
+      return {
+        ...hydrated,
+        content: decryptNovelFeverContent(hydrated.encryptedContent),
+      };
+    } catch (_err) {
+      return hydrated;
+    }
   }
+
+  return hydrated;
 }
 
 async function writeChapterPayload(chapter: Chapter) {
@@ -339,7 +355,6 @@ export async function getOfflineChapter(chapterId: string) {
 export async function getOfflineChapters(bookId: string) {
   const ids = await getChapterIds();
   const chapters: Chapter[] = [];
-  const cleanup: Promise<unknown>[] = [];
   for (let index = 0; index < ids.length; index += 100) {
     const batch = ids.slice(index, index + 100);
     const rows = await AsyncStorage.multiGet(batch.map(chapterKey));
@@ -349,27 +364,12 @@ export async function getOfflineChapters(bookId: string) {
       }
       try {
         const chapter = JSON.parse(value) as Chapter;
-        if (chapter.content !== undefined || chapter.encryptedContent !== undefined) {
-          cleanup.push(
-            writeChapterPayload(chapter)
-              .then(() =>
-                AsyncStorage.setItem(
-                  chapterKey(chapter.id),
-                  JSON.stringify(stripChapterPayload(chapter, true)),
-                ),
-              )
-              .catch(() => undefined),
-          );
-        }
         if (chapter.bookId === bookId) {
           chapters.push(stripChapterPayload(chapter, false));
         }
       } catch (_err) {
       }
     });
-  }
-  if (cleanup.length) {
-    Promise.all(cleanup).catch(() => undefined);
   }
 
   return chapters;
@@ -402,6 +402,28 @@ export async function getProgress(bookId: string) {
 
 export async function getAllProgress() {
   return Object.values(await getMap<ReadingProgress>(KEYS.progress));
+}
+
+function ttsProgressKey(bookId: string, chapterId: string) {
+  return `${bookId}:${chapterId}`;
+}
+
+export async function saveTtsProgress(progress: TtsProgress) {
+  const all = await getMap<TtsProgress>(KEYS.ttsProgress);
+  all[ttsProgressKey(progress.bookId, progress.chapterId)] = progress;
+  await setMap(KEYS.ttsProgress, all);
+}
+
+export async function getTtsProgress(bookId: string, chapterId: string) {
+  return (await getMap<TtsProgress>(KEYS.ttsProgress))[
+    ttsProgressKey(bookId, chapterId)
+  ];
+}
+
+export async function removeTtsProgress(bookId: string, chapterId: string) {
+  const all = await getMap<TtsProgress>(KEYS.ttsProgress);
+  delete all[ttsProgressKey(bookId, chapterId)];
+  await setMap(KEYS.ttsProgress, all);
 }
 
 export async function getSettings() {

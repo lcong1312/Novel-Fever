@@ -120,6 +120,7 @@ export function LibraryScreen({
           bookId: progress.bookId,
           chapterId: progress.chapterId,
           scrollOffset: progress.scrollOffset,
+          scrollPercent: progress.scrollPercent,
           token,
         }).catch(err => {
           console.error('Error syncing local reading:', err);

@@ -833,6 +833,22 @@ function normalizeReadingEntry(item: RawRecord) {
         rawBook.bookmarked_chapter_index ||
         rawBook.bookmarkedChapterIndex,
     ) || undefined;
+  const rawScrollPercent = Number(item.scroll_percent);
+  const rawScrollOffset = Number(item.scroll_offset);
+  const scrollPercent =
+    Number.isFinite(rawScrollPercent) && rawScrollPercent >= 0
+      ? rawScrollPercent <= 1
+        ? rawScrollPercent
+        : rawScrollPercent <= 100
+          ? rawScrollPercent / 100
+          : undefined
+      : undefined;
+  const scrollOffset =
+    Number.isFinite(rawScrollOffset) && rawScrollOffset > 0
+      ? rawScrollOffset
+      : rawScrollPercent > 100
+        ? rawScrollPercent
+        : 0;
   return {
     book,
     progress: chapterId
@@ -840,7 +856,8 @@ function normalizeReadingEntry(item: RawRecord) {
           bookId: book.id,
           chapterId,
           chapterIndex,
-          scrollOffset: Number(item.scroll_percent || item.scroll_offset) || 0,
+          scrollOffset,
+          scrollPercent,
           updatedAt:
             text(item.updated_at) ||
             text(item.last_reading_time) ||
@@ -895,11 +912,13 @@ export async function syncReading({
   bookId,
   chapterId,
   scrollOffset,
+  scrollPercent,
   token,
 }: {
   bookId: string;
   chapterId: string;
   scrollOffset: number;
+  scrollPercent?: number;
   token?: string;
 }) {
   return requestJson<RawRecord>(
@@ -911,7 +930,7 @@ export async function syncReading({
       body: {
         book_id: bookId,
         chapter_id: chapterId,
-        scroll_percent: scrollOffset,
+        scroll_percent: scrollPercent,
       },
     },
   );

@@ -135,6 +135,15 @@ export type ReadingProgress = {
   chapterIndex?: number;
   chapterTitle?: string;
   scrollOffset: number;
+  scrollPercent?: number;
+  updatedAt: string;
+};
+
+export type TtsProgress = {
+  bookId: string;
+  chapterId: string;
+  textOffset: number;
+  elapsed: number;
   updatedAt: string;
 };
 
@@ -170,7 +179,13 @@ export type Screen =
       backScreen?: Screen;
       initialChapterId?: string;
     }
-  | {name: 'reader'; bookId: string; chapterId: string; backScreen?: Screen}
+  | {
+      name: 'reader';
+      bookId: string;
+      chapterId: string;
+      backScreen?: Screen;
+      startScrollPercent?: number;
+    }
   | {name: 'comments'; bookId: string; chapterId?: string}
   | {name: 'addReview'; bookId: string}
   | {name: 'gifts'; bookId: string}
@@ -212,5 +227,17 @@ export type Screen =
   | {name: 'faqs'}
   | {name: 'suggest'; bookId?: string}
   | {name: 'contents'; bookId: string; backScreen?: Screen}
-  | {name: 'tts'; bookId: string; chapterId: string; startPlaying?: boolean}
-  | {name: 'ttsBg'; bookId: string; chapterId: string; startPlaying?: boolean};
+  | {
+      name: 'tts';
+      bookId: string;
+      chapterId: string;
+      startPlaying?: boolean;
+      startTextOffset?: number;
+    }
+  | {
+      name: 'ttsBg';
+      bookId: string;
+      chapterId: string;
+      startPlaying?: boolean;
+      startTextOffset?: number;
+    };

@@ -22,6 +22,11 @@ import {
   patchScreenCache,
 } from '../services/screenCache';
 import {
+  scrollOffsetToPercent,
+  scrollPercentToOffset,
+  textOffsetFromPercent,
+} from '../services/progress';
+import {
   defaultSettings,
   getAuthToken,
   getOfflineBooks,
@@ -37,7 +42,13 @@ import {
   saveSettings,
 } from '../services/storage';
 import {tts, type TtsState} from '../services/tts';
-import type {Book, Chapter, ReaderSettings, Screen} from '../types';
+import type {
+  Book,
+  Chapter,
+  ReaderSettings,
+  ReadingProgress,
+  Screen,
+} from '../types';
 import {
   AppIcon,
   READER_FONTS,
@@ -52,6 +63,7 @@ type ReaderCache = {
   chapters: Chapter[];
   settings: ReaderSettings;
   scrollOffset: number;
+  scrollPercent?: number;
 };
 
 export function ReaderScreen({
@@ -60,12 +72,14 @@ export function ReaderScreen({
   setScreen,
   startTts = false,
   backScreen,
+  startScrollPercent,
 }: {
   bookId: string;
   chapterId: string;
   setScreen: (screen: Screen) => void;
   startTts?: boolean;
   backScreen?: Screen;
+  startScrollPercent?: number;
 }) {
   const cacheKey = `screen:reader:${bookId}:${chapterId}`;
   const cached = getAnyScreenCache<ReaderCache>(cacheKey);
@@ -83,6 +97,10 @@ export function ReaderScreen({
   const [downloadTo, setDownloadTo] = useState('1');
   const [downloadBusy, setDownloadBusy] = useState(false);
   const [downloadStatus, setDownloadStatus] = useState('');
+  const pendingRestoreRef = useRef<{
+    scrollOffset: number;
+    scrollPercent?: number;
+  }>();
 
   async function updateSettings(next: ReaderSettings) {
     setReaderSettings(next);
@@ -100,12 +118,29 @@ export function ReaderScreen({
   const [loading, setLoading] = useState(!cached?.chapter?.content);
   const scrollRef = useRef<ScrollView>(null);
   const isNavigatingRef = useRef(false);
+  const progressSaveTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const latestProgressRef = useRef<ReadingProgress>();
+  const prefetchedChapterIdRef = useRef<string>();
+  const scrollMetricsRef = useRef({contentHeight: 0, viewportHeight: 0});
   const readerBackScreen: Screen = {
     name: 'reader',
     bookId,
     chapterId,
     backScreen,
   };
+
+  const flushProgressSave = useCallback(() => {
+    if (progressSaveTimerRef.current) {
+      clearTimeout(progressSaveTimerRef.current);
+      progressSaveTimerRef.current = undefined;
+    }
+    const progress = latestProgressRef.current;
+    if (progress) {
+      saveProgress(progress).catch(err =>
+        console.error('Error saving reading progress:', err),
+      );
+    }
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -148,7 +183,12 @@ export function ReaderScreen({
       const scrollOffset =
         previousProgress?.chapterId === chapterId
           ? previousProgress.scrollOffset
-          : cached?.scrollOffset || 0;
+          : cachedValueForChapter?.scrollOffset || cached?.scrollOffset || 0;
+      const scrollPercent =
+        startScrollPercent ??
+        (previousProgress?.chapterId === chapterId
+          ? previousProgress.scrollPercent
+          : cachedValueForChapter?.scrollPercent || cached?.scrollPercent);
 
       if (bookValue) {
         await saveBook(bookValue);
@@ -168,6 +208,7 @@ export function ReaderScreen({
         chapterIndex,
         chapterTitle: chapterValue.title,
         scrollOffset,
+        scrollPercent,
         updatedAt: new Date().toISOString(),
       });
 
@@ -176,6 +217,7 @@ export function ReaderScreen({
           bookId,
           chapterId,
           scrollOffset,
+          scrollPercent,
           token,
         }).catch(err => {
           console.error('Error syncing reading progress:', err);
@@ -195,14 +237,10 @@ export function ReaderScreen({
         chapters: sortedChapters,
         settings: settingsValue,
         scrollOffset,
+        scrollPercent,
       });
 
-      if (scrollOffset > 0) {
-        setTimeout(
-          () => scrollRef.current?.scrollTo({y: scrollOffset, animated: false}),
-          50,
-        );
-      }
+      pendingRestoreRef.current = {scrollOffset, scrollPercent};
     }
 
     async function loadReader() {
@@ -291,9 +329,10 @@ export function ReaderScreen({
     loadReader();
     return () => {
       alive = false;
+      flushProgressSave();
       tts.stop().catch(() => undefined);
     };
-  }, [bookId, cacheKey, chapterId]);
+  }, [bookId, cacheKey, chapterId, flushProgressSave, startScrollPercent]);
 
   const currentIndex = Math.max(
     0,
@@ -310,6 +349,113 @@ export function ReaderScreen({
     [palette.text, settings],
   );
   const content = chapter?.content || 'Chưa có nội dung chương.';
+  const paragraphs = useMemo(() => content.split(/\n{2,}/), [content]);
+
+  useEffect(() => {
+    const nextChapter = chapters[currentIndex + 1];
+    if (!nextChapter || prefetchedChapterIdRef.current === nextChapter.id) {
+      return;
+    }
+    prefetchedChapterIdRef.current = nextChapter.id;
+    const nextCacheKey = `screen:reader:${bookId}:${nextChapter.id}`;
+    const cachedNext = getAnyScreenCache<ReaderCache>(nextCacheKey);
+    if (cachedNext?.chapter?.content) {
+      return;
+    }
+    getOfflineChapter(nextChapter.id)
+      .then(offline => {
+        if (!offline?.content?.trim()) {
+          return;
+        }
+        patchScreenCache<ReaderCache>(nextCacheKey, {
+          chapter: offline,
+          chapters,
+          settings,
+          scrollOffset: 0,
+          scrollPercent: 0,
+        });
+      })
+      .catch(err =>
+        console.error('Error preloading next offline chapter:', err),
+      );
+  }, [bookId, chapters, currentIndex, settings]);
+
+  const queueProgressSave = useCallback(
+    ({
+      scrollOffset,
+      contentHeight,
+      viewportHeight,
+    }: {
+      scrollOffset: number;
+      contentHeight: number;
+      viewportHeight: number;
+    }) => {
+      const scrollPercent = scrollOffsetToPercent({
+        scrollOffset,
+        contentHeight,
+        viewportHeight,
+      });
+      const progress: ReadingProgress = {
+        bookId,
+        chapterId,
+        chapterIndex: chapter?.index || currentIndex + 1,
+        chapterTitle: chapter?.title,
+        scrollOffset,
+        scrollPercent,
+        updatedAt: new Date().toISOString(),
+      };
+      latestProgressRef.current = progress;
+      patchScreenCache<ReaderCache>(cacheKey, {
+        chapter,
+        chapters,
+        settings,
+        scrollOffset,
+        scrollPercent,
+      });
+      if (progressSaveTimerRef.current) {
+        return;
+      }
+      progressSaveTimerRef.current = setTimeout(() => {
+        progressSaveTimerRef.current = undefined;
+        const latest = latestProgressRef.current;
+        if (latest) {
+          saveProgress(latest).catch(err =>
+            console.error('Error saving reading progress:', err),
+          );
+        }
+      }, 700);
+    },
+    [bookId, cacheKey, chapter, chapterId, chapters, currentIndex, settings],
+  );
+
+  const restoreScrollPosition = useCallback(
+    ({
+      contentHeight,
+      viewportHeight,
+    }: {
+      contentHeight: number;
+      viewportHeight: number;
+    }) => {
+      const pending = pendingRestoreRef.current;
+      if (!pending || loading) {
+        return;
+      }
+      const offset = scrollPercentToOffset({
+        scrollPercent: pending.scrollPercent,
+        contentHeight,
+        viewportHeight,
+        fallbackOffset: pending.scrollOffset,
+      });
+      pendingRestoreRef.current = undefined;
+      if (offset > 0) {
+        setTimeout(
+          () => scrollRef.current?.scrollTo({y: offset, animated: false}),
+          50,
+        );
+      }
+    },
+    [loading],
+  );
 
   const openNextChapterIfAtBottom = useCallback(
     ({
@@ -336,6 +482,7 @@ export function ReaderScreen({
         const nextChapter = chapters[currentIndex + 1];
         if (nextChapter) {
           isNavigatingRef.current = true;
+          flushProgressSave();
           setScreen({
             name: 'reader',
             bookId,
@@ -345,8 +492,48 @@ export function ReaderScreen({
         }
       }
     },
-    [backScreen, bookId, chapters, currentIndex, loading, setScreen],
+    [
+      backScreen,
+      bookId,
+      chapters,
+      currentIndex,
+      flushProgressSave,
+      loading,
+      setScreen,
+    ],
   );
+
+  function currentTextOffset() {
+    const progress = latestProgressRef.current;
+    return textOffsetFromPercent(content, progress?.scrollPercent);
+  }
+
+  function openReaderChapter(nextChapter?: Chapter) {
+    if (!nextChapter || isNavigatingRef.current) {
+      return;
+    }
+    isNavigatingRef.current = true;
+    flushProgressSave();
+    setPanelOpen(false);
+    setScreen({
+      name: 'reader',
+      bookId,
+      chapterId: nextChapter.id,
+      backScreen,
+    });
+  }
+
+  function openTtsFromReader(autoplay = false) {
+    flushProgressSave();
+    setPanelOpen(false);
+    setScreen({
+      name: 'tts',
+      bookId,
+      chapterId,
+      startPlaying: autoplay,
+      startTextOffset: currentTextOffset(),
+    });
+  }
 
   function openDownloadDialog() {
     const from = currentIndex + 1 || 1;
@@ -538,23 +725,29 @@ export function ReaderScreen({
           pagingEnabled={settings.readingMode === 'paging'}
           showsVerticalScrollIndicator={false}
           scrollEventThrottle={100}
+          onLayout={event => {
+            scrollMetricsRef.current.viewportHeight =
+              event.nativeEvent.layout.height;
+            restoreScrollPosition({
+              contentHeight: scrollMetricsRef.current.contentHeight,
+              viewportHeight: event.nativeEvent.layout.height,
+            });
+          }}
+          onContentSizeChange={(_width, height) => {
+            scrollMetricsRef.current.contentHeight = height;
+            restoreScrollPosition({
+              contentHeight: height,
+              viewportHeight: scrollMetricsRef.current.viewportHeight,
+            });
+          }}
           onScroll={event => {
             const {layoutMeasurement, contentOffset, contentSize} =
               event.nativeEvent;
 
-            saveProgress({
-              bookId,
-              chapterId,
-              chapterIndex: chapter?.index || currentIndex + 1,
-              chapterTitle: chapter?.title,
+            queueProgressSave({
               scrollOffset: contentOffset.y,
-              updatedAt: new Date().toISOString(),
-            });
-            patchScreenCache<ReaderCache>(cacheKey, {
-              chapter,
-              chapters,
-              settings,
-              scrollOffset: contentOffset.y,
+              contentHeight: contentSize.height,
+              viewportHeight: layoutMeasurement.height,
             });
             openNextChapterIfAtBottom({
               contentOffset,
@@ -572,7 +765,7 @@ export function ReaderScreen({
             <Text style={[styles.readerHeading, {color: palette.text}]}>
               {chapter?.title || 'Đang mở chương'}
             </Text>
-            {content.split(/\n{2,}/).map((para, index) => (
+            {paragraphs.map((para, index) => (
               <Text
                 key={`${index}-${para.slice(0, 8)}`}
                 style={[styles.readerParagraph, readerTextStyle]}>
@@ -664,11 +857,26 @@ export function ReaderScreen({
                       <SheetTool
                         label="Nghe"
                         icon="listen"
-                        onPress={() =>
-                          setScreen({name: 'tts', bookId, chapterId})
-                        }
+                        onPress={() => openTtsFromReader()}
                       />
                     </View>
+                  </View>
+                  <View style={styles.readerTools}>
+                    <SheetTool
+                      label="Chương trước"
+                      icon="chapters"
+                      onPress={() => openReaderChapter(chapters[currentIndex - 1])}
+                    />
+                    <SheetTool
+                      label="Nghe tiếp"
+                      icon="listen"
+                      onPress={() => openTtsFromReader(true)}
+                    />
+                    <SheetTool
+                      label="Chương sau"
+                      icon="chapters"
+                      onPress={() => openReaderChapter(chapters[currentIndex + 1])}
+                    />
                   </View>
                   {[
                     ['download', 'Tải truyện'],
@@ -783,6 +991,68 @@ export function ReaderScreen({
                       }}>
                       {settings.fontSize}
                     </Text>
+                  </View>
+
+                  <Text style={styles.settingLabel}>
+                    Giãn dòng {settings.lineHeight.toFixed(2)}
+                  </Text>
+                  <View style={styles.ttsAdjustRow}>
+                    <Pressable
+                      style={styles.ttsAdjustButton}
+                      onPress={() =>
+                        updateSettings({
+                          ...settings,
+                          lineHeight: Math.max(
+                            1.4,
+                            Number((settings.lineHeight - 0.05).toFixed(2)),
+                          ),
+                        })
+                      }>
+                      <Text style={styles.ttsAdjustText}>−</Text>
+                    </Pressable>
+                    <View style={styles.ttsAdjustTrack}>
+                      <View
+                        style={[
+                          styles.ttsAdjustFill,
+                          {width: `${((settings.lineHeight - 1.4) / 0.8) * 100}%`},
+                        ]}
+                      />
+                    </View>
+                    <Pressable
+                      style={styles.ttsAdjustButton}
+                      onPress={() =>
+                        updateSettings({
+                          ...settings,
+                          lineHeight: Math.min(
+                            2.2,
+                            Number((settings.lineHeight + 0.05).toFixed(2)),
+                          ),
+                        })
+                      }>
+                      <Text style={styles.ttsAdjustText}>＋</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={styles.settingLabel}>Chế độ đọc</Text>
+                  <View style={styles.optionWrap}>
+                    {(['scrolling', 'paging'] as const).map(readingMode => (
+                      <Pressable
+                        key={readingMode}
+                        style={[
+                          styles.optionPill,
+                          settings.readingMode === readingMode &&
+                            styles.optionActive,
+                        ]}
+                        onPress={() =>
+                          updateSettings({...settings, readingMode})
+                        }>
+                        <Text style={styles.optionText}>
+                          {readingMode === 'scrolling'
+                            ? 'Cuộn dọc'
+                            : 'Phân trang'}
+                        </Text>
+                      </Pressable>
+                    ))}
                   </View>
 
                   <Text style={styles.settingLabel}>Màu nền</Text>

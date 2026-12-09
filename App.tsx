@@ -106,6 +106,7 @@ export default function App(): React.JSX.Element {
           chapterId={screen.chapterId}
           setScreen={navigate}
           startPlaying={screen.startPlaying}
+          startTextOffset={screen.startTextOffset}
         />
       );
     }
@@ -116,6 +117,7 @@ export default function App(): React.JSX.Element {
           chapterId={screen.chapterId}
           setScreen={navigate}
           backScreen={screen.backScreen}
+          startScrollPercent={screen.startScrollPercent}
         />
       );
     }

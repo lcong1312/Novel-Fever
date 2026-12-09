@@ -185,7 +185,7 @@ class OnlineTtsModule(
       paused = false
       startServiceQuietly(title, subtitle, coverUrl)
       stopInternal()
-      chunks = cleanText.chunked(170)
+      chunks = chunkForSpeech(cleanText)
       chunkIndex = 0
       playCurrentChunk(language, speed.toFloat(), pitch.toFloat(), promise, false)
     } catch (err: Exception) {
@@ -254,6 +254,37 @@ class OnlineTtsModule(
         promise?.reject("ONLINE_TTS_ERROR", err.message, err)
       }
     }
+  }
+
+  private fun chunkForSpeech(text: String, maxLength: Int = 170): List<String> {
+    val result = mutableListOf<String>()
+    var cursor = 0
+    while (cursor < text.length) {
+      val remaining = text.length - cursor
+      if (remaining <= maxLength) {
+        result.add(text.substring(cursor).trim())
+        break
+      }
+
+      val window = text.substring(cursor, cursor + maxLength)
+      val sentenceBreak = listOf(". ", "! ", "? ", "。", "！", "？")
+        .map { window.lastIndexOf(it) }
+        .maxOrNull()
+        ?.takeIf { it > maxLength * 0.55 }
+      val whitespaceBreak = window.lastIndexOf(' ').takeIf { it > maxLength * 0.55 }
+      val length = when {
+        sentenceBreak != null -> sentenceBreak + 1
+        whitespaceBreak != null -> whitespaceBreak
+        else -> maxLength
+      }
+      val next = (cursor + length).coerceAtMost(text.length)
+      result.add(text.substring(cursor, next).trim())
+      cursor = next
+      while (cursor < text.length && text[cursor].isWhitespace()) {
+        cursor += 1
+      }
+    }
+    return result.filter { it.isNotBlank() }
   }
 
   @ReactMethod

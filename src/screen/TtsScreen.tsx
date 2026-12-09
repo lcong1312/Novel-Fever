@@ -13,13 +13,25 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {getChapter, getChapters} from '../services/api';
 import {
+  createSpeechSegments,
+  nearestSpeechOffset,
+  percentFromTextOffset,
+  speechSegmentForOffset,
+  textOffsetFromPercent,
+} from '../services/progress';
+import {
   defaultSettings,
   getAuthToken,
   getOfflineBooks,
   getOfflineChapter,
   getOfflineChapters,
+  getProgress,
   getSettings,
+  getTtsProgress,
+  removeTtsProgress,
+  saveProgress,
   saveSettings,
+  saveTtsProgress,
 } from '../services/storage';
 import {tts, type TtsSource, type TtsState} from '../services/tts';
 import type {Book, Chapter, ReaderSettings, Screen} from '../types';
@@ -33,11 +45,13 @@ export function TtsScreen({
   chapterId,
   setScreen,
   startPlaying = false,
+  startTextOffset,
 }: {
   bookId: string;
   chapterId: string;
   setScreen: (screen: Screen) => void;
   startPlaying?: boolean;
+  startTextOffset?: number;
 }) {
   const [book, setBook] = useState<Book>();
   const [chapter, setChapter] = useState<Chapter>();
@@ -46,6 +60,7 @@ export function TtsScreen({
   const [settings, setSettings] = useState<ReaderSettings>(defaultSettings);
   const [state, setState] = useState<TtsState>('idle');
   const [elapsed, setElapsed] = useState(0);
+  const [textOffset, setTextOffset] = useState(0);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [message, setMessage] = useState('');
@@ -59,6 +74,7 @@ export function TtsScreen({
   const [sleepInputOpen, setSleepInputOpen] = useState(false);
   const [sleepDraft, setSleepDraft] = useState('15');
   const autoplayedRef = useRef<string | null>(null);
+  const activeSegmentEndRef = useRef(0);
 
   const [prevChapterId, setPrevChapterId] = useState(chapterId);
   if (chapterId !== prevChapterId) {
@@ -68,6 +84,7 @@ export function TtsScreen({
     setChapter(undefined);
     setContent('');
     setElapsed(0);
+    setTextOffset(0);
     setState('idle');
     setMessage('');
   }
@@ -76,11 +93,14 @@ export function TtsScreen({
     0,
     chapters.findIndex(item => item.id === chapterId),
   );
-  const totalSeconds = useMemo(
-    () => Math.max(60, Math.ceil(content.length / 8)),
-    [content.length],
+  const speechContent = useMemo(() => content.replace(/\s+/g, ' ').trim(), [
+    content,
+  ]);
+  const speechSegments = useMemo(
+    () => createSpeechSegments(speechContent),
+    [speechContent],
   );
-  const progress = totalSeconds ? Math.min(1, elapsed / totalSeconds) : 0;
+  const progress = percentFromTextOffset(speechContent, textOffset);
 
   useEffect(() => {
     let alive = true;
@@ -94,6 +114,7 @@ export function TtsScreen({
       AsyncStorage.getItem(TTS_SOURCE_KEY),
       getOfflineBooks(),
       getOfflineChapters(bookId),
+      getTtsProgress(bookId, chapterId),
       getOfflineChapter(chapterId).then(async offline => {
         if (offline?.content) {
           return offline;
@@ -108,6 +129,7 @@ export function TtsScreen({
           savedSource,
           offlineBooks,
           offlineChapters,
+          savedTtsProgress,
           chapterValue,
         ]) => {
           if (!alive) {
@@ -121,6 +143,17 @@ export function TtsScreen({
           setBook(offlineBooks.find(item => item.id === bookId));
           setChapter(chapterValue);
           setContent(chapterValue.content || '');
+          const nextContent = (chapterValue.content || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const nextOffset =
+            startTextOffset !== undefined
+              ? nearestSpeechOffset(nextContent, startTextOffset)
+              : savedTtsProgress?.chapterId === chapterId
+                ? nearestSpeechOffset(nextContent, savedTtsProgress.textOffset)
+                : 0;
+          setTextOffset(nextOffset);
+          setElapsed(savedTtsProgress?.elapsed || 0);
           if (!chapterValue.content?.trim()) {
             setMessage('Chương này chưa có nội dung để nghe.');
           }
@@ -171,7 +204,7 @@ export function TtsScreen({
       alive = false;
       tts.stop().catch(() => undefined);
     };
-  }, [bookId, chapterId]);
+  }, [bookId, chapterId, startTextOffset]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') {
@@ -183,30 +216,86 @@ export function TtsScreen({
       .catch(() => setBatteryOptimized(true));
   }, [settingsOpen]);
 
+  function persistTtsPosition(nextOffset = textOffset, nextElapsed = elapsed) {
+    return saveTtsProgress({
+      bookId,
+      chapterId,
+      textOffset: Math.max(0, Math.min(speechContent.length, nextOffset)),
+      elapsed: nextElapsed,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  async function persistReadingFromTts(nextOffset = textOffset) {
+    const previous = await getProgress(bookId);
+    const scrollPercent = percentFromTextOffset(speechContent, nextOffset);
+    await saveProgress({
+      bookId,
+      chapterId,
+      chapterIndex: chapter?.index || currentIndex + 1,
+      chapterTitle: chapter?.title,
+      scrollOffset:
+        previous?.chapterId === chapterId ? previous.scrollOffset : 0,
+      scrollPercent,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
   useEffect(() => {
     if (state !== 'playing') {
       return;
     }
     const timer = setInterval(() => {
-      setElapsed(value =>
-        Math.min(totalSeconds, value + Math.max(0.5, settings.ttsRate * 2)),
-      );
+      setElapsed(value => value + 1);
+      setTextOffset(value => {
+        const increment = Math.max(12, Math.round(settings.ttsRate * 24));
+        return Math.min(speechContent.length, value + increment);
+      });
     }, 1000);
     return () => clearInterval(timer);
-  }, [settings.ttsRate, state, totalSeconds]);
+  }, [settings.ttsRate, speechContent.length, state]);
 
   useEffect(() => {
-    if (state !== 'playing' || elapsed < totalSeconds) {
+    if (state !== 'playing') {
       return;
     }
-    const nextChapter = chapters[currentIndex + 1];
-    if (nextChapter) {
-      openChapter(nextChapter, true);
-      return;
-    }
-    stop();
+    const timer = setTimeout(() => {
+      persistTtsPosition().catch(err =>
+        console.error('Error saving TTS progress:', err),
+      );
+    }, 1200);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapters, currentIndex, elapsed, sleepLeft, state, totalSeconds]);
+  }, [elapsed, state, textOffset]);
+
+  useEffect(() => {
+    if (state !== 'playing' || !speechContent.length) {
+      return;
+    }
+    if (activeSegmentEndRef.current && textOffset < activeSegmentEndRef.current) {
+      return;
+    }
+    const nextSegment = speechSegmentForOffset(
+      speechSegments,
+      activeSegmentEndRef.current + 1,
+    );
+    if (nextSegment && nextSegment.end > activeSegmentEndRef.current) {
+      playFrom(nextSegment.start).catch(err => {
+        console.warn('Cannot autoplay next TTS segment:', err);
+        setState('idle');
+      });
+      return;
+    }
+    if (textOffset >= speechContent.length) {
+      const nextChapter = chapters[currentIndex + 1];
+      if (nextChapter) {
+        openChapter(nextChapter, true);
+        return;
+      }
+      stop(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapters, currentIndex, speechContent.length, speechSegments, state, textOffset]);
 
   useEffect(() => {
     if (sleepLeft <= 0) {
@@ -227,22 +316,16 @@ export function TtsScreen({
     });
   }, [sleepLeft, sleepMinutes]);
 
-  function textFromElapsed(nextElapsed: number) {
-    if (!content.trim()) {
-      return '';
+  async function playFrom(nextOffset = textOffset) {
+    const offset = nearestSpeechOffset(speechContent, nextOffset);
+    const segment = speechSegmentForOffset(speechSegments, offset);
+    if (!segment) {
+      throw new Error('Chương này chưa có nội dung để nghe.');
     }
-    const nextProgress = totalSeconds
-      ? Math.max(0, Math.min(1, nextElapsed / totalSeconds))
-      : 0;
-    const offset = Math.max(
-      0,
-      Math.min(content.length - 1, Math.floor(content.length * nextProgress)),
-    );
-    return content.slice(offset);
-  }
-
-  async function playFrom(nextElapsed = elapsed) {
-    await tts.speak(textFromElapsed(nextElapsed), {
+    activeSegmentEndRef.current = segment.end;
+    setTextOffset(segment.start);
+    await persistTtsPosition(segment.start, elapsed);
+    await tts.speak(segment.text, {
       title: chapter?.title || 'Đang đọc truyện',
       subtitle: book?.title || 'Novel Fever',
       coverUrl: book?.coverUrl,
@@ -258,7 +341,7 @@ export function TtsScreen({
       return;
     }
     autoplayedRef.current = chapterId;
-    playFrom(0).catch(err => {
+    playFrom(textOffset).catch(err => {
       console.warn('Cannot autoplay next TTS chapter:', err);
       setState('idle');
       setMessage(
@@ -275,7 +358,7 @@ export function TtsScreen({
     await saveSettings(next);
     if (state === 'playing') {
       try {
-        await playFrom(elapsed);
+        await playFrom(textOffset);
       } catch (err) {
         console.warn('Cannot update TTS settings while playing:', err);
         setState('idle');
@@ -294,7 +377,7 @@ export function TtsScreen({
     await AsyncStorage.setItem(TTS_SOURCE_KEY, next);
     if (state === 'playing') {
       try {
-        await playFrom(elapsed);
+        await playFrom(textOffset);
       } catch (err) {
         console.warn('Cannot switch TTS source:', err);
         setState('idle');
@@ -323,11 +406,12 @@ export function TtsScreen({
     try {
       setMessage('');
       if (state === 'playing') {
+        await persistTtsPosition();
         await tts.pause();
         setState('paused');
         return;
       }
-      await playFrom(elapsed);
+      await playFrom(textOffset);
     } catch (err) {
       console.warn('Cannot play TTS:', err);
       setState('idle');
@@ -339,10 +423,16 @@ export function TtsScreen({
     }
   }
 
-  async function stop() {
+  async function stop(clearSaved = false) {
     try {
       await tts.stop();
+      if (clearSaved) {
+        await removeTtsProgress(bookId, chapterId);
+      } else {
+        await persistTtsPosition();
+      }
       setElapsed(0);
+      setTextOffset(0);
       setState('idle');
     } catch (err) {
       console.error('Error stopping TTS:', err);
@@ -352,6 +442,7 @@ export function TtsScreen({
   async function pauseForSleep() {
     try {
       await tts.pause();
+      await persistTtsPosition();
       setState(value => (value === 'playing' ? 'paused' : value));
       setSleepMinutes(0);
       setMessage('Đã đến giờ hẹn, truyện đã tạm dừng.');
@@ -365,6 +456,7 @@ export function TtsScreen({
       return;
     }
     setDrawerOpen(false);
+    persistTtsPosition().catch(() => undefined);
     tts.stop().catch(() => undefined);
     setElapsed(0);
     setState('idle');
@@ -380,14 +472,15 @@ export function TtsScreen({
     if (!progressWidth) {
       return;
     }
-    const nextElapsed = Math.max(
+    const nextProgress = Math.max(
       0,
-      Math.min(totalSeconds, (locationX / progressWidth) * totalSeconds),
+      Math.min(1, locationX / progressWidth),
     );
-    setElapsed(nextElapsed);
+    const nextOffset = textOffsetFromPercent(speechContent, nextProgress);
+    setTextOffset(nextOffset);
     if (state === 'playing') {
       try {
-        await playFrom(nextElapsed);
+        await playFrom(nextOffset);
       } catch (err) {
         console.warn('Cannot seek TTS:', err);
         setMessage(
@@ -423,12 +516,28 @@ export function TtsScreen({
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
   }
 
+  async function backToReader() {
+    await persistTtsPosition();
+    await persistReadingFromTts();
+    setScreen({
+      name: 'reader',
+      bookId,
+      chapterId,
+      startScrollPercent: progress,
+    });
+  }
+
   return (
     <SafeAreaView style={styles.ttsSafe}>
       <View style={styles.ttsTop}>
         <Pressable
           style={styles.ttsBackButton}
-          onPress={() => setScreen({name: 'reader', bookId, chapterId})}>
+          onPress={() => {
+            backToReader().catch(err => {
+              console.error('Error returning to reader:', err);
+              setScreen({name: 'reader', bookId, chapterId});
+            });
+          }}>
           <Text style={styles.ttsBackIcon}>‹</Text>
         </Pressable>
         <Text style={styles.ttsHeaderTitle} numberOfLines={1}>
@@ -526,7 +635,9 @@ export function TtsScreen({
         <Text style={styles.ttsNowTitle} numberOfLines={2}>
           {loading
             ? 'Đang tải nội dung nghe...'
-            : chapter?.title || 'Chưa có chương'}
+            : `${chapter?.title || 'Chưa có chương'} · ${
+                source === 'online' ? 'Online' : 'Offline'
+              }`}
         </Text>
         {message ? <Text style={styles.ttsMessage}>{message}</Text> : null}
 
