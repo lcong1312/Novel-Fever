@@ -8,22 +8,25 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import {login as loginApi} from '../services/api';
+import {login as loginApi, register as registerApi} from '../services/api';
 import {saveSession} from '../services/storage';
 import type {Screen, User} from '../types';
 import {APP_ICON, BottomNav, TopAction} from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
 
 export function LoginScreen({
   setScreen,
 }: {
   setScreen: (screen: Screen) => void;
 }) {
+  const {goBack} = useNavigation();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [user, setUser] = useState<User>();
   const [message, setMessage] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [registering, setRegistering] = useState(false);
 
   async function submit() {
     if (submitting) {
@@ -32,10 +35,14 @@ export function LoginScreen({
     setMessage('');
     setSubmitting(true);
     try {
+      if (registering) {
+        await registerApi(email, password);
+      }
       const result = await loginApi(email, password);
       await saveSession(result.token, result.user);
       setUser(result.user);
       setMessage('Đăng nhập thành công');
+      setScreen({name: 'library'});
     } catch (err) {
       console.error('Login error in AppModel:', err);
       setMessage(err instanceof Error ? err.message : 'Đăng nhập thất bại');
@@ -68,14 +75,16 @@ export function LoginScreen({
   return (
     <SafeAreaView style={styles.loginScreen}>
       <View style={styles.loginTop}>
-        <TopAction icon="close" onPress={() => setScreen({name: 'explore'})} />
+        <TopAction icon="close" onPress={() => goBack({name: 'explore'})} />
         <TopAction icon="globe" />
       </View>
       <View style={styles.loginHero}>
         <View style={styles.loginLogoWrap}>
           <Image source={APP_ICON} style={styles.loginLogo} />
         </View>
-        <Text style={styles.loginHeading}>Chào mừng trở lại</Text>
+        <Text style={styles.loginHeading}>
+          {registering ? 'Tạo tài khoản mới' : 'Chào mừng trở lại'}
+        </Text>
         <Text style={styles.loginSubtitle}>
           Đăng nhập để đồng bộ tủ truyện và lịch sử đọc của bạn
         </Text>
@@ -89,6 +98,7 @@ export function LoginScreen({
             onChangeText={setEmail}
             placeholder="Email"
             autoCapitalize="none"
+            autoCorrect={false}
             keyboardType="email-address"
             placeholderTextColor="#888"
             style={styles.loginInput}
@@ -113,8 +123,22 @@ export function LoginScreen({
           {submitting ? (
             <ActivityIndicator size="small" color="#fff" />
           ) : (
-            <Text style={styles.loginButtonText}>Đăng nhập</Text>
+            <Text style={styles.loginButtonText}>
+              {registering ? 'Đăng ký' : 'Đăng nhập'}
+            </Text>
           )}
+        </Pressable>
+        <Pressable
+          disabled={submitting}
+          onPress={() => {
+            setRegistering(current => !current);
+            setMessage('');
+          }}>
+          <Text style={styles.linkText}>
+            {registering
+              ? 'Đã có tài khoản? Đăng nhập'
+              : 'Chưa có tài khoản? Đăng ký'}
+          </Text>
         </Pressable>
         {message ? <Text style={styles.loginMessage}>{message}</Text> : null}
         <Text style={styles.termsText}>

@@ -2,6 +2,36 @@ This is a new [**React Native**](https://reactnative.dev) project, bootstrapped 
 
 # Getting Started
 
+## Android trên máy Windows này
+
+Android SDK được cài tại `D:\Android\Sdk`. Biến `ANDROID_HOME`,
+`ANDROID_SDK_ROOT` và PATH người dùng đã được cấu hình. Mở terminal mới để nhận
+các biến môi trường này. Dự án dùng JDK 17, Android SDK 34, Build Tools 34.0.0
+và NDK 26.1.10909125.
+
+Build APK độc lập có sẵn JavaScript và cài vào máy ảo MuMu đang chạy:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/build-android.ps1 -Install
+```
+
+Chỉ build: bỏ `-Install`. Nếu cổng máy ảo thay đổi, truyền
+`-Device '127.0.0.1:CONG_ADB'`.
+
+Phát triển với Fast Refresh (sửa JS/TS rồi lưu để app tự cập nhật):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/dev-android.ps1 -Build
+```
+
+Lần sau chỉ cần chạy lại lệnh trên và bỏ `-Build` để bật Metro, nối ADB và mở app.
+Chỉ thêm `-Build` khi cần cài lại bản debug hoặc thay đổi mã native/thư viện native.
+Metro chạy nền, log tại `android/build/metro.out.log` và `metro.err.log`.
+
+APK: `android/app/build/outputs/apk/standalone/app-standalone.apk`.
+Biến thể `standalone` dùng khóa debug để chạy thử local và không cần Metro.
+API của app là `https://novel.nexflow.click/api`.
+
 >**Note**: Make sure you have completed the [React Native - Environment Setup](https://reactnative.dev/docs/environment-setup) instructions till "Creating a new application" step, before proceeding.
 
 ## Step 1: Start the Metro Server

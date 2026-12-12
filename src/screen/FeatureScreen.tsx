@@ -1,5 +1,6 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -48,6 +49,8 @@ import {
 import type {Screen} from '../types';
 import {TopAction} from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
+import {LoadingState} from './LoadingState';
 
 type Props = {
   screen: Exclude<
@@ -101,7 +104,8 @@ const featureTitles: Record<string, string> = {
   contents: 'Danh sách chương',
 };
 
-export function FeatureScreen({screen, setScreen}: Props) {
+export function FeatureScreen({screen}: Props) {
+  const {goBack} = useNavigation();
   const [items, setItems] = useState<string[]>([]);
   const [body, setBody] = useState('');
   const [extra, setExtra] = useState('');
@@ -110,6 +114,9 @@ export function FeatureScreen({screen, setScreen}: Props) {
   const [worldScore, setWorldScore] = useState('5');
   const [storyScore, setStoryScore] = useState('5');
   const [status, setStatus] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [reload, setReload] = useState(0);
   const title = featureTitles[screen.name] || 'Chức năng';
 
   const needsForm = useMemo(
@@ -138,6 +145,7 @@ export function FeatureScreen({screen, setScreen}: Props) {
 
   useEffect(() => {
     let alive = true;
+    setLoading(true);
     getAuthToken().then(async token => {
       try {
         const loaded = await loadFeature(screen, token || undefined);
@@ -167,17 +175,25 @@ export function FeatureScreen({screen, setScreen}: Props) {
             err instanceof Error ? err.message : 'Không tải được dữ liệu.',
           ]);
         }
+      } finally {
+        if (alive) {
+          setLoading(false);
+        }
       }
     });
     return () => {
       alive = false;
     };
-  }, [screen]);
+  }, [screen, reload]);
 
   async function submit() {
+    if (submitting) {
+      return;
+    }
+    setSubmitting(true);
     setStatus('');
-    const token = (await getAuthToken()) || undefined;
     try {
+      const token = (await getAuthToken()) || undefined;
       if (screen.name === 'comments') {
         await postComment({
           bookId: screen.bookId,
@@ -238,8 +254,11 @@ export function FeatureScreen({screen, setScreen}: Props) {
       setBody('');
       setExtra('');
       setStatus('Đã gửi thành công.');
+      setReload(value => value + 1);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Gửi thất bại.');
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -249,10 +268,7 @@ export function FeatureScreen({screen, setScreen}: Props) {
         contentContainerStyle={styles.featureScreen}
         showsVerticalScrollIndicator={false}>
         <View style={styles.featureTop}>
-          <TopAction
-            icon="close"
-            onPress={() => setScreen({name: 'profile'})}
-          />
+          <TopAction icon="close" onPress={() => goBack({name: 'profile'})} />
           <Text style={styles.featureTitle}>{title}</Text>
           <View style={styles.topAction} />
         </View>
@@ -296,11 +312,13 @@ export function FeatureScreen({screen, setScreen}: Props) {
           />
         ) : null}
 
-        {items.map((item, index) => (
-          <View key={`${index}-${item}`} style={styles.featureItem}>
-            <Text style={styles.featureItemText}>{item}</Text>
-          </View>
-        ))}
+        {loading ? <LoadingState label="Đang tải dữ liệu..." /> : null}
+        {!loading &&
+          items.map((item, index) => (
+            <View key={`${index}-${item}`} style={styles.featureItem}>
+              <Text style={styles.featureItemText}>{item}</Text>
+            </View>
+          ))}
 
         {needsForm ? (
           <View style={styles.featureForm}>
@@ -414,8 +432,15 @@ export function FeatureScreen({screen, setScreen}: Props) {
                 ].includes(screen.name) && styles.featureTextarea,
               ]}
             />
-            <Pressable style={styles.featureButton} onPress={submit}>
-              <Text style={styles.featureButtonText}>Gửi</Text>
+            <Pressable
+              style={styles.featureButton}
+              onPress={submit}
+              disabled={submitting}>
+              {submitting ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.featureButtonText}>Gửi</Text>
+              )}
             </Pressable>
             {status ? <Text style={styles.featureStatus}>{status}</Text> : null}
           </View>

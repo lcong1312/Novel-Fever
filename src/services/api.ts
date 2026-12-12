@@ -16,6 +16,7 @@ import type {
   User,
 } from '../types';
 import {decryptNovelFeverContent} from './decrypt';
+import {setCatalogFreshness} from './catalogFreshness';
 
 type ApiPayload<T> = {
   data?: T;
@@ -39,6 +40,7 @@ type ApiPayload<T> = {
   };
   success?: boolean;
   message?: string;
+  catalog_ttl_ms?: number;
 };
 type RawRecord = Record<string, unknown>;
 type BookFilters = Record<string, string | number | undefined>;
@@ -89,7 +91,7 @@ export const API_ENDPOINTS = {
   ranking: '/books/ranking',
   faqs: '/faqs',
   init: '/init',
-  chatRooms: 'https://chat.truyen.onl/v1/rooms',
+  chatRooms: '/chat/rooms',
   attachments: '/attachments',
   profile: '/account',
   userSettings: '/account/setting',
@@ -246,21 +248,28 @@ export function normalizeBook(raw: RawRecord): Book {
       text(source.description) ||
       text(source.intro) ||
       text(source.short_description),
+    descriptionPreview: text(source.description_preview),
     status:
       text(source.status_name) || text(source.status) || text(source.state),
     kind: text(source.kind_name) || text(source.kind),
     sex: text(source.sex_name) || text(source.sex),
     categories,
     chapterCount:
-      Number(
-        source.chapter_count ||
-          source.chapters_count ||
-          source.latest_index ||
-          source.chapters,
-      ) || undefined,
+      source.chapter_count != null
+        ? Number(source.chapter_count)
+        : Number(
+            source.chapter_count ||
+              source.chapters_count ||
+              source.latest_index ||
+              source.chapters,
+          ) || undefined,
     updatedAt: text(source.new_chap_at) || text(source.updated_at),
-    viewCount: Number(source.view_count) || undefined,
-    voteCount: Number(source.vote_count) || undefined,
+    viewCount:
+      source.view_count == null ? undefined : Number(source.view_count),
+    voteCount:
+      source.vote_count == null ? undefined : Number(source.vote_count),
+    likeCount:
+      source.like_count == null ? undefined : Number(source.like_count),
     commentCount:
       Number(source.comment_count || source.comments_count) || undefined,
     reviewCount:
@@ -269,7 +278,10 @@ export function normalizeBook(raw: RawRecord): Book {
     reviewScore: text(source.review_score),
     ratingCount:
       Number(source.rating_count || source.reviews_count) || undefined,
-    following: Boolean(source.following || source.subscription_status),
+    following:
+      source.following == null && source.subscription_status == null
+        ? undefined
+        : Boolean(source.following || source.subscription_status),
     currentChapterId,
     currentChapterIndex,
     latestChapterIndex,
@@ -291,7 +303,9 @@ export function normalizeChapter(
     createdAt: text(raw.created_at) || text(raw.published_at),
     price: Number(raw.price) || undefined,
     status: text(raw.status),
-    encryptedContent: text(raw.content),
+    content: raw.content_format === 'plain' ? text(raw.content) : undefined,
+    encryptedContent:
+      raw.content_format === 'plain' ? undefined : text(raw.content),
   };
 }
 
@@ -413,9 +427,12 @@ async function requestJson<T>(
   query: Record<string, string | number | undefined> = {},
   options: RequestOptions = {},
 ) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
   try {
     const response = await fetch(buildApiUrl(path, query), {
       method: options.method || 'GET',
+      signal: controller.signal,
       headers: {
         ...API_CONFIG.headers,
         ...(options.body ? {'Content-Type': 'application/json'} : {}),
@@ -432,7 +449,7 @@ async function requestJson<T>(
       console.error(
         `HTTP Error: ${response.status} - ${errorMsg} at ${response.url}`,
       );
-      throw new Error(errorMsg);
+      throw Object.assign(new Error(errorMsg), {status: response.status});
     }
     if (!payload) {
       const errorMsg = 'NovelFever API returned an empty response.';
@@ -456,7 +473,12 @@ async function requestJson<T>(
         } at ${buildApiUrl(path, query)}`,
       );
     }
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw new Error('Kết nối quá lâu. Hãy kiểm tra mạng rồi thử lại.');
+    }
     throw e;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -500,6 +522,7 @@ export async function findBooks({
     'filter[state]': 'published',
     include: BOOK_INCLUDE,
     sort,
+    view: 'card',
   };
 
   Object.entries(filters).forEach(([key, value]) => {
@@ -510,7 +533,10 @@ export async function findBooks({
 
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.books, query);
   return {
-    books: payloadList(payload, 'books').map(normalizeBook),
+    books: setCatalogFreshness(
+      payloadList(payload, 'books').map(normalizeBook),
+      payload.catalog_ttl_ms,
+    ),
     pagination: payload.pagination,
   };
 }
@@ -529,20 +555,20 @@ export async function searchBooks(keyword: string) {
   if (!trimmed) {
     return listBooks();
   }
-  try {
-    const {books} = await findBooks({filters: {keyword: trimmed}});
-    return books.length ? books : [];
-  } catch {
-    return [];
-  }
+  const {books} = await findBooks({filters: {keyword: trimmed}});
+  return books;
 }
 
 export async function getTopBoxes({kind = 1, limit = 10} = {}) {
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.topboxes, {
+    view: 'card',
     'filter[topboxable.kind]': kind,
     limit,
   });
-  return (payload.data || []).map(normalizeBook);
+  return setCatalogFreshness(
+    (payload.data || []).map(normalizeBook),
+    payload.catalog_ttl_ms,
+  );
 }
 
 export async function getRankings({
@@ -558,21 +584,22 @@ export async function getRankings({
   } else if (type === 'votes') {
     apiType = 'vote';
   } else if (type === 'likes' || type === 'like') {
-    apiType = 'gift';
+    apiType = 'like';
   }
 
-  const now = new Date();
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.ranking, {
+    view: 'card',
     gender,
     kind,
     type: apiType,
-    year: now.getFullYear(),
-    month: now.getMonth() + 1,
     limit,
     page,
   });
   return {
-    books: (payload.data || []).map(normalizeBook),
+    books: setCatalogFreshness(
+      (payload.data || []).map(normalizeBook),
+      payload.catalog_ttl_ms,
+    ),
     pagination: payload.pagination,
   };
 }
@@ -717,19 +744,60 @@ export async function getBook(bookId: string) {
   return normalizeBook(payload.data || {});
 }
 
-export async function getChapters(bookId: string) {
+const chapterCatalogCache = new Map<
+  string,
+  {chapters: Chapter[]; updatedAt: number}
+>();
+const chapterCatalogRequests = new Map<string, Promise<Chapter[]>>();
+
+export function getChapters(bookId: string): Promise<Chapter[]> {
+  const cached = chapterCatalogCache.get(bookId);
+  if (cached && Date.now() - cached.updatedAt < 60000) {
+    return Promise.resolve(cached.chapters);
+  }
+  const pending = chapterCatalogRequests.get(bookId);
+  if (pending) {
+    return pending;
+  }
+  const request = fetchChapterCatalog(bookId)
+    .then(chapters => {
+      chapterCatalogCache.set(bookId, {chapters, updatedAt: Date.now()});
+      while (chapterCatalogCache.size > 6) {
+        chapterCatalogCache.delete(
+          chapterCatalogCache.keys().next().value as string,
+        );
+      }
+      return chapters;
+    })
+    .finally(() => chapterCatalogRequests.delete(bookId));
+  chapterCatalogRequests.set(bookId, request);
+  return request;
+}
+
+async function fetchChapterCatalog(bookId: string) {
   if (bookId === demoBook.id) {
     return [demoChapter];
   }
-  const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.chapters, {
-    book_id: bookId,
-    'filter[book_id]': bookId,
-    'filter[type]': 'published',
-    limit: 1000,
-  });
-  return payloadList(payload, 'chapters').map((item, index) =>
-    normalizeChapter(item, bookId, index),
-  );
+  const chapters: Chapter[] = [];
+  let page = 1;
+  while (page <= 1000) {
+    const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.chapters, {
+      book_id: bookId,
+      'filter[book_id]': bookId,
+      'filter[type]': 'published',
+      limit: 1000,
+      page,
+    });
+    payloadList(payload, 'chapters').forEach(item => {
+      chapters.push(normalizeChapter(item, bookId, chapters.length));
+    });
+    const next = payload.pagination?.next;
+    if (!next || next <= page) {
+      break;
+    }
+    page = next;
+  }
+  return chapters;
 }
 
 export async function getGenres() {
@@ -840,15 +908,15 @@ function normalizeReadingEntry(item: RawRecord) {
       ? rawScrollPercent <= 1
         ? rawScrollPercent
         : rawScrollPercent <= 100
-          ? rawScrollPercent / 100
-          : undefined
+        ? rawScrollPercent / 100
+        : undefined
       : undefined;
   const scrollOffset =
     Number.isFinite(rawScrollOffset) && rawScrollOffset > 0
       ? rawScrollOffset
       : rawScrollPercent > 100
-        ? rawScrollPercent
-        : 0;
+      ? rawScrollPercent
+      : 0;
   return {
     book,
     progress: chapterId
@@ -913,12 +981,14 @@ export async function syncReading({
   chapterId,
   scrollOffset,
   scrollPercent,
+  updatedAt,
   token,
 }: {
   bookId: string;
   chapterId: string;
   scrollOffset: number;
   scrollPercent?: number;
+  updatedAt?: string;
   token?: string;
 }) {
   return requestJson<RawRecord>(
@@ -930,7 +1000,9 @@ export async function syncReading({
       body: {
         book_id: bookId,
         chapter_id: chapterId,
+        scroll_offset: scrollOffset,
         scroll_percent: scrollPercent,
+        updated_at: updatedAt,
       },
     },
   );
@@ -1032,6 +1104,7 @@ export async function postReview({
 
 export async function getSuggestedBooks(bookId: string, limit = 10) {
   const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.suggests, {
+    view: 'card',
     book_id: bookId,
     limit,
   });

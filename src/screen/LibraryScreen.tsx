@@ -1,11 +1,10 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
-  ActivityIndicator,
   Alert,
   Image,
   Pressable,
   SafeAreaView,
-  ScrollView,
+  FlatList,
   Text,
   View,
 } from 'react-native';
@@ -23,7 +22,6 @@ import {
   setScreenCache,
 } from '../services/screenCache';
 import {
-  clearLocalLibraryData,
   clearLibrarySyncPending,
   getAuthToken,
   getAllProgress,
@@ -38,7 +36,8 @@ import {
   saveProgress,
 } from '../services/storage';
 import type {Book, ReadingProgress, Screen} from '../types';
-import {BottomNav, coverSource} from './common';
+import {AppIcon, BottomNav, coverSource} from './common';
+import {EmptyState, LoadingState} from './LoadingState';
 import {styles} from './styles';
 
 type LibraryTab = 'history' | 'bookmark';
@@ -109,22 +108,15 @@ export function LibraryScreen({
       getAllProgress(),
     ]);
     await Promise.all([
-      ...localBookmarks.map(book =>
-        addBookmark(book.id, token).catch(err => {
-          console.error('Error syncing local bookmark:', err);
-          return undefined;
-        }),
-      ),
+      ...localBookmarks.map(book => addBookmark(book.id, token)),
       ...localProgress.map(progress =>
         syncReading({
           bookId: progress.bookId,
           chapterId: progress.chapterId,
           scrollOffset: progress.scrollOffset,
           scrollPercent: progress.scrollPercent,
+          updatedAt: progress.updatedAt,
           token,
-        }).catch(err => {
-          console.error('Error syncing local reading:', err);
-          return undefined;
         }),
       ),
     ]);
@@ -135,36 +127,14 @@ export function LibraryScreen({
       return;
     }
     syncPromptOpenRef.current = true;
-    await new Promise<void>(resolve => {
-      Alert.alert(
-        'Đồng bộ tủ sách',
-        'Bạn có muốn đồng bộ lại tủ sách không?',
-        [
-          {
-            text: 'Hủy',
-            style: 'cancel',
-            onPress: async () => {
-              await clearLocalLibraryData();
-              await syncRemoteLibraryToLocal(token);
-              await markLibrarySyncedForCurrentUser();
-              resolve();
-            },
-          },
-          {
-            text: 'Đồng ý',
-            onPress: async () => {
-              await uploadLocalLibraryToAccount(token);
-              await syncRemoteLibraryToLocal(token);
-              await clearLibrarySyncPending();
-              await markLibrarySyncedForCurrentUser();
-              resolve();
-            },
-          },
-        ],
-        {cancelable: true, onDismiss: resolve},
-      );
-    });
-    syncPromptOpenRef.current = false;
+    try {
+      await uploadLocalLibraryToAccount(token);
+      await syncRemoteLibraryToLocal(token);
+      await clearLibrarySyncPending();
+      await markLibrarySyncedForCurrentUser();
+    } finally {
+      syncPromptOpenRef.current = false;
+    }
   }, []);
 
   const loadRemoteBooksForTab = useCallback(
@@ -265,7 +235,7 @@ export function LibraryScreen({
       .catch(err => {
         console.error('Error loading reading progress:', err);
       });
-  }, [books]);
+  }, [books, listCacheKey]);
 
   async function removeBookmarkBook(book: Book) {
     setBooks(current => {
@@ -361,66 +331,59 @@ export function LibraryScreen({
             </Pressable>
           </View>
         </View>
-        <ScrollView
+        <FlatList
+          showsVerticalScrollIndicator={false}
           style={styles.libraryListScroll}
-          contentContainerStyle={styles.libraryListContent}
-          showsVerticalScrollIndicator={false}>
-          {loading ? (
-            <View style={styles.emptyState}>
-              <ActivityIndicator color="#aa6951" />
-            </View>
-          ) : books.length === 0 ? (
-            <View style={styles.emptyState}>
-              <View style={styles.folderIcon}>
-                <View style={styles.folderTab} />
-                <View style={styles.folderPaper} />
-                <View style={styles.folderFront} />
+          contentContainerStyle={[styles.libraryListContent, {flexGrow: 1}]}
+          data={loading ? [] : books}
+          keyExtractor={book => book.id}
+          initialNumToRender={10}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          ListEmptyComponent={
+            loading ? (
+              <LoadingState label="Đang đồng bộ tủ sách..." />
+            ) : (
+              <EmptyState
+                message={
+                  tab === 'history'
+                    ? 'Những truyện bạn đọc sẽ nằm ở đây.'
+                    : 'Những truyện đã đánh dấu sẽ nằm ở đây.'
+                }
+              />
+            )
+          }
+          renderItem={({item: book}) => (
+            <Pressable
+              key={book.id}
+              style={styles.libraryRow}
+              onLongPress={() => openBookOptions(book)}
+              onPress={() => {
+                const progress = progressByBook[book.id];
+                const chapterId = progress?.chapterId || book.currentChapterId;
+                setScreen({
+                  name: 'detail',
+                  bookId: book.id,
+                  backScreen: {name: 'library'},
+                  initialChapterId: chapterId,
+                });
+              }}>
+              <Image source={coverSource(book)} style={styles.libraryCover} />
+              <View style={styles.libraryInfo}>
+                <Text style={styles.listTitle}>{book.title}</Text>
+                <Text style={styles.summary} numberOfLines={1}>
+                  {readingLabel(book)}
+                </Text>
               </View>
-              <Text style={styles.emptyText}>
-                {tab === 'history'
-                  ? 'Tất cả những truyện bạn đọc sẽ nằm ở đây'
-                  : 'Những truyện đã đánh dấu sẽ nằm ở đây'}
-              </Text>
               <Pressable
-                style={styles.emptyButton}
-                onPress={() => setScreen({name: 'explore'})}>
-                <Text style={styles.emptyButtonText}>Bắt đầu khám phá</Text>
+                hitSlop={12}
+                style={styles.moreDotsButton}
+                onPress={() => openBookOptions(book)}>
+                <AppIcon name="more" />
               </Pressable>
-            </View>
-          ) : (
-            books.map(book => (
-              <Pressable
-                key={book.id}
-                style={styles.libraryRow}
-                onLongPress={() => openBookOptions(book)}
-                onPress={() => {
-                  const progress = progressByBook[book.id];
-                  const chapterId =
-                    progress?.chapterId || book.currentChapterId;
-                  setScreen({
-                    name: 'detail',
-                    bookId: book.id,
-                    backScreen: {name: 'library'},
-                    initialChapterId: chapterId,
-                  });
-                }}>
-                <Image source={coverSource(book)} style={styles.libraryCover} />
-                <View style={styles.libraryInfo}>
-                  <Text style={styles.listTitle}>{book.title}</Text>
-                  <Text style={styles.summary} numberOfLines={1}>
-                    {readingLabel(book)}
-                  </Text>
-                </View>
-                <Pressable
-                  hitSlop={12}
-                  style={styles.moreDotsButton}
-                  onPress={() => openBookOptions(book)}>
-                  <Text style={styles.moreDots}>⋮</Text>
-                </Pressable>
-              </Pressable>
-            ))
+            </Pressable>
           )}
-        </ScrollView>
+        />
       </View>
       <BottomNav active="library" setScreen={setScreen} />
     </SafeAreaView>

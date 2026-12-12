@@ -7,6 +7,10 @@ type CacheEntry<T> = {
 
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 
+export function clearAllScreenCaches() {
+  memoryCache.clear();
+}
+
 export function getScreenCache<T>(
   key: string,
   ttlMs = DEFAULT_CACHE_TTL_MS,
@@ -26,7 +30,11 @@ export function getAnyScreenCache<T>(key: string): T | undefined {
 }
 
 export function setScreenCache<T>(key: string, value: T) {
+  memoryCache.delete(key);
   memoryCache.set(key, {value, updatedAt: Date.now()});
+  while (memoryCache.size > 48) {
+    memoryCache.delete(memoryCache.keys().next().value as string);
+  }
 }
 
 export function patchScreenCache<T extends object>(

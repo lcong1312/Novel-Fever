@@ -2,36 +2,25 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Image,
-  ImageBackground,
   Pressable,
   SafeAreaView,
   ScrollView,
   StatusBar,
   Text,
-  TextInput,
   useWindowDimensions,
   View,
 } from 'react-native';
-import {
-  addBookmark,
-  findBooks,
-  getTopBoxes,
-  listBooks,
-  searchBooks,
-} from '../services/api';
+import {addBookmark, findBooks, getTopBoxes} from '../services/api';
 import {
   getAuthToken,
   markLibrarySyncPending,
   removeLegacyDemoData,
   saveBook,
 } from '../services/storage';
-import {
-  getAnyScreenCache,
-  isScreenCacheFresh,
-  patchScreenCache,
-} from '../services/screenCache';
+import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {
+  AppIcon,
   bannerSource,
   BottomNav,
   coverSource,
@@ -42,17 +31,21 @@ import {
   TopAction,
 } from './common';
 import {styles} from './styles';
+import {
+  exploreSections,
+  getExploreSnapshot,
+  isExploreSectionFresh,
+  loadExploreSnapshot,
+  saveExploreSection,
+  type ExploreSection,
+} from '../services/exploreCache';
 
 type ExploreCache = {
-  books: Book[];
-  featured: Book[];
-  suggested: Book[];
   selectedBookId?: string;
   savedBookmarkIds: Record<string, boolean>;
-  updatedAt: number;
 };
 
-const EXPLORE_CACHE_KEY = 'screen:explore';
+const EXPLORE_CACHE_KEY = 'screen:explore:ui:v2';
 
 export function ExploreScreen({
   setScreen,
@@ -60,17 +53,24 @@ export function ExploreScreen({
   setScreen: (screen: Screen) => void;
 }) {
   const exploreCache = getAnyScreenCache<ExploreCache>(EXPLORE_CACHE_KEY);
-  const [books, setBooks] = useState<Book[]>(exploreCache?.books || []);
+  const snapshot = getExploreSnapshot();
+  const [books, setBooks] = useState<Book[]>(snapshot.books?.books || []);
   const [featured, setFeatured] = useState<Book[]>(
-    exploreCache?.featured || [],
+    snapshot.featured?.books || [],
   );
   const [suggested, setSuggested] = useState<Book[]>(
-    exploreCache?.suggested || [],
+    snapshot.suggested?.books || [],
   );
-  const [query, setQuery] = useState('');
-  const [loading, setLoading] = useState(
-    !(exploreCache?.books?.length || exploreCache?.featured?.length),
+  const [loading, setLoading] = useState<Record<ExploreSection, boolean>>({
+    books: !snapshot.books,
+    featured: !snapshot.featured,
+    suggested: !snapshot.suggested,
+  });
+  const [errors, setErrors] = useState<Partial<Record<ExploreSection, string>>>(
+    {},
   );
+  const reloadSectionRef =
+    useRef<(section: ExploreSection, force?: boolean) => void>();
   const [heroIndex, setHeroIndex] = useState(0);
   const [selectedBookId, setSelectedBookId] = useState<string | undefined>(
     exploreCache?.selectedBookId,
@@ -91,80 +91,89 @@ export function ExploreScreen({
 
   useEffect(() => {
     let alive = true;
-    const latestCache = getAnyScreenCache<ExploreCache>(EXPLORE_CACHE_KEY);
-    const hasFreshCache =
-      isScreenCacheFresh(EXPLORE_CACHE_KEY) &&
-      Boolean(latestCache?.books?.length || latestCache?.featured?.length);
-
+    const pending = new Set<ExploreSection>();
+    const timers: Partial<
+      Record<ExploreSection, ReturnType<typeof setTimeout>>
+    > = {};
+    const apply = {
+      books: setBooks,
+      featured: setFeatured,
+      suggested: setSuggested,
+    };
+    const request = {
+      books: () => findBooks({limit: 20}).then(value => value.books),
+      featured: () => getTopBoxes({kind: 1, limit: 9}),
+      suggested: () =>
+        findBooks({sort: '-vote_count', limit: 6}).then(value => value.books),
+    };
+    const loadSection = async (section: ExploreSection, force = false) => {
+      if (!alive || pending.has(section)) return;
+      const cached = getExploreSnapshot()[section];
+      if (cached) apply[section](cached.books);
+      if (!force && isExploreSectionFresh(section)) {
+        setLoading(current => ({...current, [section]: false}));
+        schedule(section);
+        return;
+      }
+      if (timers[section]) clearTimeout(timers[section]);
+      pending.add(section);
+      let failed = false;
+      setLoading(current => ({...current, [section]: true}));
+      setErrors(current => ({...current, [section]: undefined}));
+      try {
+        const value = await request[section]();
+        if (!alive) return;
+        saveExploreSection(section, value);
+        apply[section](getExploreSnapshot()[section]!.books);
+      } catch (error) {
+        failed = true;
+        if (alive)
+          setErrors(current => ({
+            ...current,
+            [section]:
+              error instanceof Error ? error.message : 'Không tải được truyện.',
+          }));
+      } finally {
+        pending.delete(section);
+        if (alive) {
+          setLoading(current => ({...current, [section]: false}));
+          schedule(section, failed ? 30000 : undefined);
+        }
+      }
+    };
+    const schedule = (section: ExploreSection, retryMs?: number) => {
+      if (timers[section]) clearTimeout(timers[section]);
+      const delay =
+        retryMs ??
+        Math.max(
+          1000,
+          Math.min(
+            30000,
+            (getExploreSnapshot()[section]?.expiresAt || 0) - Date.now(),
+          ),
+        );
+      timers[section] = setTimeout(() => {
+        void loadSection(section);
+      }, delay);
+    };
+    reloadSectionRef.current = (section, force) => {
+      void loadSection(section, force);
+    };
     removeLegacyDemoData().catch(err => {
       console.error('Error removing legacy demo data:', err);
     });
-    if (hasFreshCache) {
-      setLoading(false);
-      return () => {
-        alive = false;
-      };
-    }
-    setLoading(!(latestCache?.books?.length || latestCache?.featured?.length));
-    Promise.allSettled([
-      listBooks(),
-      getTopBoxes({kind: 1, limit: 10}),
-      findBooks({sort: '-vote_count', limit: 10}).then(value => value.books),
-    ]).then(([bookResult, topResult, suggestResult]) => {
-      if (!alive) {
-        return;
-      }
-      let nextBooks = books;
-      let nextFeatured = featured;
-      let nextSuggested = suggested;
-      if (bookResult.status === 'fulfilled') {
-        nextBooks = bookResult.value;
-        setBooks(nextBooks);
-      } else {
-        console.error('Error loading explore data:', bookResult.reason);
-      }
-      if (topResult.status === 'fulfilled') {
-        nextFeatured = topResult.value;
-        setFeatured(nextFeatured);
-      } else {
-        console.error('Error loading explore data:', topResult.reason);
-      }
-      if (suggestResult.status === 'fulfilled') {
-        nextSuggested = suggestResult.value;
-        setSuggested(nextSuggested);
-      } else {
-        console.error('Error loading explore data:', suggestResult.reason);
-      }
-      patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
-        books: nextBooks,
-        featured: nextFeatured,
-        suggested: nextSuggested,
-        updatedAt: Date.now(),
-      });
-      setLoading(false);
+    void loadExploreSnapshot().then(() => {
+      if (alive)
+        exploreSections.forEach(section => {
+          void loadSection(section);
+        });
     });
     return () => {
       alive = false;
+      Object.values(timers).forEach(timer => clearTimeout(timer));
+      reloadSectionRef.current = undefined;
     };
   }, []);
-
-  useEffect(() => {
-    if (!query.trim()) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      searchBooks(query)
-        .then(result => {
-          setBooks(result);
-          patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
-            books: result,
-            updatedAt: Date.now(),
-          });
-        })
-        .catch(err => console.error('Error loading explore data:', err));
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [query]);
 
   useEffect(() => {
     if (heroBooks.length <= 1) {
@@ -183,14 +192,12 @@ export function ExploreScreen({
   useEffect(() => {
     patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
       selectedBookId,
-      updatedAt: Date.now(),
     });
   }, [selectedBookId]);
 
   useEffect(() => {
     patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
       savedBookmarkIds,
-      updatedAt: Date.now(),
     });
   }, [savedBookmarkIds]);
 
@@ -200,7 +207,7 @@ export function ExploreScreen({
     }
     setSavingBookmarkId(book.id);
     try {
-      await saveBook({...book, isFavorite: true, following: false});
+      await saveBook({...book, isFavorite: true});
       const token = (await getAuthToken()) || undefined;
       if (!token) {
         await markLibrarySyncPending();
@@ -215,7 +222,6 @@ export function ExploreScreen({
         const next = {...current, [book.id]: true};
         patchScreenCache<ExploreCache>(EXPLORE_CACHE_KEY, {
           savedBookmarkIds: next,
-          updatedAt: Date.now(),
         });
         return next;
       });
@@ -224,6 +230,27 @@ export function ExploreScreen({
     } finally {
       setSavingBookmarkId(undefined);
     }
+  }
+
+  function sectionStatus(section: ExploreSection) {
+    if (loading[section])
+      return (
+        <ActivityIndicator
+          accessibilityLabel="Đang tải truyện"
+          style={styles.loading}
+        />
+      );
+    if (!errors[section]) return null;
+    return (
+      <View style={{paddingVertical: 12, gap: 8}}>
+        <Text style={{color: '#64748b'}}>{errors[section]}</Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => reloadSectionRef.current?.(section, true)}>
+          <Text style={{color: '#1b6f96'}}>Thử lại</Text>
+        </Pressable>
+      </View>
+    );
   }
 
   return (
@@ -244,14 +271,6 @@ export function ExploreScreen({
             />
           </View>
         </View>
-
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Tìm truyện"
-          placeholderTextColor="#aaa"
-          style={styles.hiddenSearch}
-        />
 
         <ScrollView
           ref={heroRef}
@@ -280,10 +299,10 @@ export function ExploreScreen({
                   backScreen: {name: 'explore'},
                 })
               }>
-              <ImageBackground
+              <Image
                 source={bannerSource(book)}
                 style={styles.heroImageFill}
-                imageStyle={styles.heroImage}
+                resizeMode="contain"
               />
             </Pressable>
           ))}
@@ -296,6 +315,8 @@ export function ExploreScreen({
             />
           ))}
         </View>
+
+        {sectionStatus('featured')}
 
         <SectionTitle
           title="Mới nhất"
@@ -312,7 +333,7 @@ export function ExploreScreen({
           selectedBookId={selected?.id}
           onOpen={book => setSelectedBookId(book.id)}
         />
-        {loading ? <ActivityIndicator style={styles.loading} /> : null}
+        {sectionStatus('books')}
         {selected ? (
           <View style={styles.featuredRow}>
             <View style={styles.featuredCopy}>
@@ -323,11 +344,14 @@ export function ExploreScreen({
                 {selected.title}
               </Text>
               <Text style={styles.summary} numberOfLines={3}>
-                {snippet(selected.description, 116)}
+                {snippet(
+                  selected.description || selected.descriptionPreview,
+                  116,
+                )}
               </Text>
               <Text style={styles.rating}>
                 <Text style={styles.starText}>{stars}</Text>{' '}
-                {selected.reviewScore || '4.9'}
+                {selected.reviewScore || '—'}
               </Text>
               <View style={styles.inlineActions}>
                 <Pressable
@@ -348,9 +372,11 @@ export function ExploreScreen({
                   {savingBookmarkId === selected.id ? (
                     <ActivityIndicator size="small" color="#fff" />
                   ) : (
-                    <Text style={styles.plusText}>
-                      {savedBookmarkIds[selected.id] ? '✓' : '＋'}
-                    </Text>
+                    <AppIcon
+                      name={savedBookmarkIds[selected.id] ? 'check' : 'plus'}
+                      color="#fff"
+                      size={22}
+                    />
                   )}
                 </Pressable>
               </View>
@@ -405,6 +431,7 @@ export function ExploreScreen({
               </Pressable>
             ))}
         </View>
+        {sectionStatus('suggested')}
       </ScrollView>
       <BottomNav active="explore" setScreen={setScreen} />
     </SafeAreaView>

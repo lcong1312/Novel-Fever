@@ -1,29 +1,21 @@
-import React, {useEffect, useMemo, useState} from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  SafeAreaView,
-  ScrollView,
-  Text,
-  View,
-} from 'react-native';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {Pressable, SafeAreaView, Text, View} from 'react-native';
 import {getChapters} from '../services/api';
-import {
-  getAnyScreenCache,
-  isScreenCacheFresh,
-  patchScreenCache,
-} from '../services/screenCache';
+import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import {getOfflineChapters, saveChapters} from '../services/storage';
+import {useScreenReady} from '../services/useScreenReady';
 import type {Chapter, Screen} from '../types';
-import {TopAction} from './common';
+import {ChapterList} from './ChapterList';
+import {AppIcon, TopAction} from './common';
+import {EmptyState, LoadingState} from './LoadingState';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
 
 type ContentsCache = {
   chapters: Chapter[];
   ascending: boolean;
-  message: string;
+  scrollIndex?: number;
 };
-
 export function ContentsScreen({
   bookId,
   setScreen,
@@ -33,117 +25,101 @@ export function ContentsScreen({
   setScreen: (screen: Screen) => void;
   backScreen?: Screen;
 }) {
+  const {goBack} = useNavigation();
   const cacheKey = `screen:contents:${bookId}`;
   const cached = getAnyScreenCache<ContentsCache>(cacheKey);
-  const hasCached = Boolean(cached);
-  const [chapters, setChapters] = useState<Chapter[]>(cached?.chapters || []);
-  const [loading, setLoading] = useState(!cached);
+  const ready = useScreenReady(bookId);
+  const [chapters, setChapters] = useState(cached?.chapters || []);
+  const [loading, setLoading] = useState(!cached?.chapters.length);
   const [ascending, setAscending] = useState(cached?.ascending ?? true);
-  const [message, setMessage] = useState(cached?.message || '');
-
+  const [initialIndex, setInitialIndex] = useState(cached?.scrollIndex || 0);
+  const [message, setMessage] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const currentChapterId =
+    (backScreen?.name === 'reader' ||
+      backScreen?.name === 'tts' ||
+      backScreen?.name === 'ttsBg') &&
+    backScreen.bookId === bookId
+      ? backScreen.chapterId
+      : undefined;
   useEffect(() => {
+    if (!ready) {
+      return;
+    }
     let alive = true;
-    if (isScreenCacheFresh(cacheKey) && chapters.length > 0) {
-      setLoading(false);
-      return () => {
-        alive = false;
-      };
-    }
-
-    setLoading(!hasCached && chapters.length === 0);
-    if (!chapters.length) {
-      setMessage('');
-    }
-    getOfflineChapters(bookId)
-      .then(value => {
+    setMessage('');
+    async function load() {
+      try {
+        const offline = await getOfflineChapters(bookId);
         if (!alive) {
-          return [];
+          return;
         }
-        if (value.length > 0) {
-          setChapters(value);
+        if (offline.length) {
+          setChapters(offline);
           setLoading(false);
-          patchScreenCache<ContentsCache>(cacheKey, {
-            chapters: value,
-            message: '',
-          });
-          return [];
         }
-        return getChapters(bookId);
-      })
-      .then(value => {
-        if (alive && value.length > 0) {
-          saveChapters(value).catch(err => {
-            console.error('Error saving chapters offline:', err);
-          });
-          setChapters(value);
-          patchScreenCache<ContentsCache>(cacheKey, {
-            chapters: value,
-            message: '',
-          });
+        const value = await getChapters(bookId);
+        if (!alive) {
+          return;
         }
-      })
-      .catch(err => {
-        console.error('Error loading chapters:', err);
+        setChapters(value);
+        patchScreenCache<ContentsCache>(cacheKey, {chapters: value});
+        void saveChapters(value).catch(error =>
+          console.error('Error saving chapter catalog:', error),
+        );
+      } catch (error) {
         if (alive) {
-          getOfflineChapters(bookId)
-            .then(value => {
-              if (value.length > 0) {
-                setChapters(value);
-                setMessage('');
-                patchScreenCache<ContentsCache>(cacheKey, {
-                  chapters: value,
-                  message: '',
-                });
-                return;
-              }
-              const nextMessage =
-                err instanceof Error
-                  ? err.message
-                  : 'Không tải được chương truyện.';
-              setMessage(nextMessage);
-              patchScreenCache<ContentsCache>(cacheKey, {
-                message: nextMessage,
-              });
-            })
-            .catch(() => {
-              const nextMessage =
-                err instanceof Error
-                  ? err.message
-                  : 'Không tải được chương truyện.';
-              setMessage(nextMessage);
-              patchScreenCache<ContentsCache>(cacheKey, {
-                message: nextMessage,
-              });
-            });
+          setMessage(
+            error instanceof Error
+              ? error.message
+              : 'Không tải được danh sách chương.',
+          );
         }
-      })
-      .finally(() => alive && setLoading(false));
+      } finally {
+        if (alive) {
+          setLoading(false);
+        }
+      }
+    }
+    void load();
     return () => {
       alive = false;
     };
-  }, [bookId, cacheKey, chapters.length, hasCached]);
-
-  useEffect(() => {
-    if (chapters.length === 0 && !message) {
-      return;
-    }
-    patchScreenCache<ContentsCache>(cacheKey, {ascending});
-  }, [ascending, cacheKey, chapters.length, message]);
-
+  }, [bookId, cacheKey, ready, attempt]);
   const sorted = useMemo(
-    () =>
-      [...chapters].sort((a, b) =>
-        ascending ? a.index - b.index : b.index - a.index,
-      ),
+    () => (ascending ? chapters : [...chapters].reverse()),
     [ascending, chapters],
   );
-
+  const currentIndex = useMemo(
+    () => sorted.findIndex(chapter => chapter.id === currentChapterId),
+    [sorted, currentChapterId],
+  );
+  const select = useCallback(
+    (chapter: Chapter) => {
+      if (backScreen?.name === 'tts' || backScreen?.name === 'ttsBg') {
+        setScreen({
+          name: 'tts',
+          bookId,
+          chapterId: chapter.id,
+          backScreen: {name: 'contents', bookId, backScreen},
+        });
+      } else {
+        setScreen({
+          name: 'reader',
+          bookId,
+          chapterId: chapter.id,
+          backScreen: {name: 'detail', bookId},
+        });
+      }
+    },
+    [backScreen, bookId, setScreen],
+  );
   return (
     <SafeAreaView style={styles.app}>
       <View style={styles.contentTop}>
         <TopAction
-          icon="close"
-          onPress={() => setScreen(backScreen || {name: 'detail', bookId})}
+          icon="back"
+          onPress={() => goBack(backScreen || {name: 'detail', bookId})}
         />
         <Text style={styles.contentTitle}>Danh sách chương</Text>
         <View style={styles.topAction} />
@@ -153,50 +129,52 @@ export function ContentsScreen({
           Tổng số: {chapters.length} chương
         </Text>
         <Pressable
-          style={styles.contentSort}
-          onPress={() => setAscending(value => !value)}>
+          style={{flexDirection: 'row', alignItems: 'center', gap: 6}}
+          accessibilityRole="button"
+          onPress={() => {
+            setAscending(value => !value);
+            setInitialIndex(0);
+            patchScreenCache<ContentsCache>(cacheKey, {
+              ascending: !ascending,
+              scrollIndex: 0,
+            });
+          }}>
+          <AppIcon name="sort" size={18} />
           <Text style={styles.contentSortText}>
-            {ascending ? 'Cũ nhất ↑' : 'Mới nhất ↓'}
+            {ascending ? 'Cũ nhất' : 'Mới nhất'}
           </Text>
         </Pressable>
       </View>
-      {loading ? <ActivityIndicator style={styles.loading} /> : null}
-      {message ? <Text style={styles.contentMessage}>{message}</Text> : null}
-      {!loading && !message && sorted.length === 0 ? (
-        <Text style={styles.contentMessage}>Không có chương truyện</Text>
-      ) : null}
-      <ScrollView
-        contentContainerStyle={styles.contentList}
-        showsVerticalScrollIndicator={false}>
-        {sorted.map(chapter => (
-          <Pressable
-            key={chapter.id}
-            style={styles.contentRow}
-            onPress={() =>
-              setScreen({
-                name: 'reader',
-                bookId,
-                chapterId: chapter.id,
-                backScreen: backScreen || {name: 'detail', bookId},
-              })
-            }>
-            <View style={styles.contentRowText}>
-              <Text style={styles.contentChapterTitle} numberOfLines={1}>
-                {chapter.title}
-              </Text>
-              {chapter.createdAt ? (
-                <Text style={styles.contentDate}>
-                  {chapter.createdAt.slice(0, 16).replace('T', ' ')}
-                </Text>
-              ) : null}
-            </View>
-            <Text
-              style={chapter.price ? styles.contentLocked : styles.contentOpen}>
-              {chapter.price ? `${chapter.price} xu  🔒` : 'Mở'}
+      {!ready || (loading && !chapters.length) ? (
+        <LoadingState label="Đang tải danh sách chương..." />
+      ) : !chapters.length && message ? (
+        <EmptyState
+          message={message}
+          onRetry={() => {
+            setLoading(true);
+            setAttempt(value => value + 1);
+          }}
+        />
+      ) : (
+        <>
+          {message ? (
+            <Text style={styles.contentMessage}>
+              Đang hiển thị danh sách đã lưu. {message}
             </Text>
-          </Pressable>
-        ))}
-      </ScrollView>
+          ) : null}
+          <ChapterList
+            key={`${ascending}:${currentChapterId || ''}:${currentIndex}`}
+            chapters={sorted}
+            currentChapterId={currentChapterId}
+            scrollToCurrent={currentIndex >= 0}
+            onSelect={select}
+            initialIndex={initialIndex}
+            onScrollIndex={index =>
+              patchScreenCache<ContentsCache>(cacheKey, {scrollIndex: index})
+            }
+          />
+        </>
+      )}
     </SafeAreaView>
   );
 }

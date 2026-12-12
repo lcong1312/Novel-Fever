@@ -1,25 +1,24 @@
 import React, {useEffect, useState} from 'react';
 import {
-  ActivityIndicator,
+  FlatList,
   Image,
   Pressable,
   SafeAreaView,
-  ScrollView,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import {searchBooks} from '../services/api';
-import {
-  getAnyScreenCache,
-  isScreenCacheFresh,
-  patchScreenCache,
-} from '../services/screenCache';
+import {catalogExpiresAt} from '../services/catalogFreshness';
+import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {AppIcon, coverSource, TopAction} from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
+import {LoadingState, EmptyState} from './LoadingState';
 
 type SearchCache = {
+  expiresAt?: number;
   query: string;
   books: Book[];
 };
@@ -30,19 +29,27 @@ export function SearchScreen({
   setScreen: (screen: Screen) => void;
 }) {
   const cacheKey = 'screen:search';
+  const {goBack} = useNavigation();
   const cached = getAnyScreenCache<SearchCache>(cacheKey);
   const [query, setQuery] = useState(cached?.query || '');
   const [books, setBooks] = useState<Book[]>(cached?.books || []);
   const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState('');
 
   useEffect(() => {
+    let alive = true;
+    setMessage('');
     if (!query.trim()) {
+      setLoading(false);
       setBooks([]);
       patchScreenCache<SearchCache>(cacheKey, {query, books: []});
       return;
     }
     const latestCache = getAnyScreenCache<SearchCache>(cacheKey);
-    if (latestCache?.query === query && isScreenCacheFresh(cacheKey)) {
+    if (
+      latestCache?.query === query &&
+      Date.now() < (latestCache.expiresAt || 0)
+    ) {
       setBooks(latestCache.books);
       setLoading(false);
       return;
@@ -51,13 +58,32 @@ export function SearchScreen({
     const timer = setTimeout(() => {
       searchBooks(query)
         .then(value => {
+          if (!alive) {
+            return;
+          }
           setBooks(value);
-          patchScreenCache<SearchCache>(cacheKey, {query, books: value});
+          patchScreenCache<SearchCache>(cacheKey, {
+            query,
+            books: value,
+            expiresAt: catalogExpiresAt(value),
+          });
         })
-        .catch(err => console.error('Error searching books:', err))
-        .finally(() => setLoading(false));
+        .catch(err => {
+          if (alive) {
+            setBooks([]);
+            setMessage(
+              err instanceof Error
+                ? err.message
+                : 'Không thể tìm truyện. Hãy thử lại.',
+            );
+          }
+        })
+        .finally(() => alive && setLoading(false));
     }, 400);
-    return () => clearTimeout(timer);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   return (
@@ -77,7 +103,7 @@ export function SearchScreen({
         <TopAction
           icon="back"
           color="#1e293b"
-          onPress={() => setScreen({name: 'explore'})}
+          onPress={() => goBack({name: 'explore'})}
         />
 
         <View
@@ -119,99 +145,81 @@ export function SearchScreen({
       </View>
 
       {/* Results / List */}
-      <ScrollView
-        contentContainerStyle={{paddingBottom: 40}}
+      <FlatList
+        showsVerticalScrollIndicator={false}
+        style={{flex: 1}}
+        contentContainerStyle={{paddingBottom: 40, flexGrow: 1}}
         keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}>
-        {loading ? (
-          <ActivityIndicator style={{marginTop: 32}} color="#1b6f96" />
-        ) : query.trim() === '' ? (
-          <View
+        data={loading ? [] : books}
+        keyExtractor={book => book.id}
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        ListEmptyComponent={
+          loading ? (
+            <LoadingState label="Đang tìm truyện..." />
+          ) : (
+            <EmptyState
+              message={
+                query.trim()
+                  ? message || 'Không tìm thấy truyện phù hợp.'
+                  : 'Nhập tên truyện hoặc tác giả để tìm kiếm.'
+              }
+            />
+          )
+        }
+        renderItem={({item: book}) => (
+          <Pressable
+            key={book.id}
             style={{
-              flex: 1,
+              flexDirection: 'row',
+              gap: 14,
+              borderBottomWidth: 1,
+              borderColor: '#f1f5f9',
+              paddingVertical: 14,
+              paddingHorizontal: 16,
               alignItems: 'center',
-              justifyContent: 'center',
-              marginTop: 120,
-              paddingHorizontal: 40,
-            }}>
-            <AppIcon name="search" size={48} active={false} />
-            <Text
+            }}
+            onPress={() =>
+              setScreen({
+                name: 'detail',
+                bookId: book.id,
+                backScreen: {name: 'search'},
+              })
+            }>
+            <Image
+              source={coverSource(book)}
               style={{
-                color: '#94a3b8',
-                fontSize: 14,
-                marginTop: 12,
-                textAlign: 'center',
-              }}>
-              Nhập tên truyện hoặc tác giả để tìm kiếm truyện yêu thích
-            </Text>
-          </View>
-        ) : books.length === 0 ? (
-          <View
-            style={{
-              flex: 1,
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginTop: 120,
-              paddingHorizontal: 40,
-            }}>
-            <Text style={{color: '#94a3b8', fontSize: 14, textAlign: 'center'}}>
-              Không tìm thấy kết quả nào phù hợp
-            </Text>
-          </View>
-        ) : (
-          books.map(book => (
-            <Pressable
-              key={book.id}
-              style={{
-                flexDirection: 'row',
-                gap: 14,
-                borderBottomWidth: 1,
-                borderColor: '#f1f5f9',
-                paddingVertical: 14,
-                paddingHorizontal: 16,
-                alignItems: 'center',
+                width: 54,
+                height: 74,
+                borderRadius: 6,
+                backgroundColor: '#e2e8f0',
               }}
-              onPress={() =>
-                setScreen({
-                  name: 'detail',
-                  bookId: book.id,
-                  backScreen: {name: 'search'},
-                })
-              }>
-              <Image
-                source={coverSource(book)}
+            />
+            <View style={{flex: 1}}>
+              <Text
                 style={{
-                  width: 54,
-                  height: 74,
-                  borderRadius: 6,
-                  backgroundColor: '#e2e8f0',
+                  fontSize: 15,
+                  fontWeight: '700',
+                  color: '#1e293b',
+                  marginBottom: 4,
                 }}
-              />
-              <View style={{flex: 1}}>
-                <Text
-                  style={{
-                    fontSize: 15,
-                    fontWeight: '700',
-                    color: '#1e293b',
-                    marginBottom: 4,
-                  }}
-                  numberOfLines={1}>
-                  {book.title}
-                </Text>
-                <Text style={{fontSize: 12, color: '#64748b', marginBottom: 6}}>
-                  {book.author || 'Đang cập nhật'} •{' '}
-                  {book.categories?.[0] || 'Thể loại'}
-                </Text>
-                <Text
-                  style={{fontSize: 13, color: '#64748b', lineHeight: 18}}
-                  numberOfLines={2}>
-                  {book.description || 'Chưa có mô tả.'}
-                </Text>
-              </View>
-            </Pressable>
-          ))
+                numberOfLines={1}>
+                {book.title}
+              </Text>
+              <Text style={{fontSize: 12, color: '#64748b', marginBottom: 6}}>
+                {book.author || 'Đang cập nhật'} •{' '}
+                {book.categories?.[0] || 'Thể loại'}
+              </Text>
+              <Text
+                style={{fontSize: 13, color: '#64748b', lineHeight: 18}}
+                numberOfLines={2}>
+                {book.description || 'Chưa có mô tả.'}
+              </Text>
+            </View>
+          </Pressable>
         )}
-      </ScrollView>
+      />
     </SafeAreaView>
   );
 }

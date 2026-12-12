@@ -1,22 +1,14 @@
 import React, {useEffect, useState} from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  SafeAreaView,
-  ScrollView,
-  Text,
-  View,
-} from 'react-native';
+import {Pressable, SafeAreaView, ScrollView, Text, View} from 'react-native';
 import {getSettings, saveSettings} from '../services/storage';
 import type {ReaderSettings, Screen} from '../types';
-import {READER_FONTS, Stepper} from './common';
+import {AppIcon, READER_FONTS, Stepper} from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
+import {LoadingState} from './LoadingState';
 
-export function SettingsScreen({
-  setScreen,
-}: {
-  setScreen: (screen: Screen) => void;
-}) {
+export function SettingsScreen(_props: {setScreen: (screen: Screen) => void}) {
+  const {goBack} = useNavigation();
   const [settings, setReaderSettings] = useState<ReaderSettings>();
 
   useEffect(() => {
@@ -35,7 +27,7 @@ export function SettingsScreen({
   if (!settings) {
     return (
       <SafeAreaView style={styles.app}>
-        <ActivityIndicator style={styles.loading} />
+        <LoadingState label="Đang tải cài đặt..." />
       </SafeAreaView>
     );
   }
@@ -45,8 +37,8 @@ export function SettingsScreen({
       <ScrollView
         contentContainerStyle={styles.settingsScreen}
         showsVerticalScrollIndicator={false}>
-        <Pressable onPress={() => setScreen({name: 'explore'})}>
-          <Text style={styles.closeText}>×</Text>
+        <Pressable onPress={() => goBack({name: 'explore'})}>
+          <AppIcon name="back" size={26} />
         </Pressable>
         <Text style={styles.settingsTitle}>Cài đặt đọc</Text>
         <Text style={styles.settingLabel}>Theme</Text>

@@ -1,15 +1,15 @@
-package com.vcong.novelfever
+package com.macthucac.LVC
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.uimanager.ViewManager
 
-class OnlineTtsPackage : ReactPackage {
+class CitVoicePackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext,
   ): List<NativeModule> = listOf(
-    OnlineTtsModule(reactContext),
+    CitVoiceModule(reactContext),
     ChapterFileStorageModule(reactContext),
   )
 

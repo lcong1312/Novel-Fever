@@ -1,7 +1,9 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  FlatList,
   Image,
+  Modal,
   Platform,
   Pressable,
   SafeAreaView,
@@ -28,31 +30,41 @@ import {
   getProgress,
   getSettings,
   getTtsProgress,
-  removeTtsProgress,
-  saveProgress,
   saveSettings,
   saveTtsProgress,
 } from '../services/storage';
-import {tts, type TtsSource, type TtsState} from '../services/tts';
+import {
+  tts,
+  type CitVoice,
+  type TtsState,
+  type NarrationChapter,
+} from '../services/tts';
 import type {Book, Chapter, ReaderSettings, Screen} from '../types';
-import {coverSource} from './common';
+import {AppIcon, coverSource} from './common';
+import {ChapterDrawer} from './ChapterDrawer';
+import {LoadingState} from './LoadingState';
+import {saveReadingProgress} from '../services/readingSync';
 import {styles} from './styles';
+import {useNavigation, useScreenBack} from '../services/NavigationContext';
 
-const TTS_SOURCE_KEY = 'novelfever.ttsSource';
+const TTS_VOICE_KEY = 'novelfever.citVoice';
 
 export function TtsScreen({
   bookId,
-  chapterId,
-  setScreen,
+  chapterId: initialChapterId,
+  backScreen,
   startPlaying = false,
   startTextOffset,
 }: {
   bookId: string;
   chapterId: string;
   setScreen: (screen: Screen) => void;
+  backScreen?: Screen;
   startPlaying?: boolean;
   startTextOffset?: number;
 }) {
+  const {replace, returnToReader} = useNavigation();
+  const [chapterId, setActiveChapterId] = useState(initialChapterId);
   const [book, setBook] = useState<Book>();
   const [chapter, setChapter] = useState<Chapter>();
   const [chapters, setChapters] = useState<Chapter[]>([]);
@@ -64,9 +76,14 @@ export function TtsScreen({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [message, setMessage] = useState('');
+  const [recoveries, setRecoveries] = useState<Record<string, number>>({});
+  const recoveryAttempt = Math.max(0, ...Object.values(recoveries));
   const [loading, setLoading] = useState(true);
   const [chaptersLoading, setChaptersLoading] = useState(true);
-  const [source, setSource] = useState<TtsSource>(tts.source);
+  const [voiceId, setVoiceId] = useState(tts.voiceId);
+  const [voices, setVoices] = useState<CitVoice[]>([]);
+  const [voicesLoading, setVoicesLoading] = useState(false);
+  const [voicePickerOpen, setVoicePickerOpen] = useState(false);
   const [batteryOptimized, setBatteryOptimized] = useState(false);
   const [progressWidth, setProgressWidth] = useState(0);
   const [sleepMinutes, setSleepMinutes] = useState(0);
@@ -75,35 +92,61 @@ export function TtsScreen({
   const [sleepDraft, setSleepDraft] = useState('15');
   const autoplayedRef = useRef<string | null>(null);
   const activeSegmentEndRef = useRef(0);
+  const activeSegmentStartRef = useRef(0);
+  const transitioningRef = useRef(false);
+  const persistPositionRef = useRef<() => Promise<void>>();
+  const [playPending, setPlayPending] = useState(false);
+  const playPendingRef = useRef(false);
+  const sleepPauseRef = useRef<() => Promise<void>>();
+  const drawerSelectRef = useRef<(item: Chapter) => void>();
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+  const selectDrawerChapter = useCallback(
+    (item: Chapter) => drawerSelectRef.current?.(item),
+    [],
+  );
 
-  const [prevChapterId, setPrevChapterId] = useState(chapterId);
-  if (chapterId !== prevChapterId) {
-    setPrevChapterId(chapterId);
-    setLoading(true);
-    setChaptersLoading(true);
-    setChapter(undefined);
-    setContent('');
-    setElapsed(0);
-    setTextOffset(0);
-    setState('idle');
-    setMessage('');
-  }
+  useEffect(() => {
+    setActiveChapterId(initialChapterId);
+    return () => {
+      tts.stop().catch(() => undefined);
+    };
+  }, [bookId, initialChapterId]);
 
   const currentIndex = Math.max(
     0,
     chapters.findIndex(item => item.id === chapterId),
   );
-  const speechContent = useMemo(() => content.replace(/\s+/g, ' ').trim(), [
-    content,
-  ]);
+  const speechContent = useMemo(
+    () => content.replace(/\s+/g, ' ').trim(),
+    [content],
+  );
   const speechSegments = useMemo(
-    () => createSpeechSegments(speechContent),
+    () => createSpeechSegments(speechContent, 300),
     [speechContent],
   );
   const progress = percentFromTextOffset(speechContent, textOffset);
+  const currentSpeechSegment = useMemo(
+    () => speechSegmentForOffset(speechSegments, textOffset),
+    [speechSegments, textOffset],
+  );
 
   useEffect(() => {
     let alive = true;
+    const controller = new AbortController();
+    const queuedChapter = tts.getNarrationChapter(chapterId);
+    if (queuedChapter) {
+      setContent(queuedChapter.content);
+      setChapter(
+        chapters.find(item => item.id === chapterId) || {
+          id: chapterId,
+          bookId,
+          title: queuedChapter.title || '',
+          index: 1,
+        },
+      );
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setChaptersLoading(true);
     setMessage('');
@@ -111,24 +154,25 @@ export function TtsScreen({
     setState('idle');
     Promise.all([
       getSettings(),
-      AsyncStorage.getItem(TTS_SOURCE_KEY),
+      AsyncStorage.getItem(TTS_VOICE_KEY),
       getOfflineBooks(),
-      getOfflineChapters(bookId),
       getTtsProgress(bookId, chapterId),
       getOfflineChapter(chapterId).then(async offline => {
         if (offline?.content) {
           return offline;
         }
         const token = await getAuthToken();
-        return getChapter(bookId, chapterId, token || undefined);
+        return tts.retryChapter(
+          () => getChapter(bookId, chapterId, token || undefined),
+          controller.signal,
+        );
       }),
     ])
       .then(
         ([
           savedSettings,
-          savedSource,
+          savedVoice,
           offlineBooks,
-          offlineChapters,
           savedTtsProgress,
           chapterValue,
         ]) => {
@@ -136,10 +180,8 @@ export function TtsScreen({
             return;
           }
           setSettings(savedSettings);
-          const nextSource: TtsSource =
-            savedSource === 'offline' ? 'offline' : 'online';
-          setSource(nextSource);
-          tts.setSource(nextSource);
+          setVoiceId(savedVoice || '');
+          tts.setVoice(savedVoice || '');
           setBook(offlineBooks.find(item => item.id === bookId));
           setChapter(chapterValue);
           setContent(chapterValue.content || '');
@@ -150,27 +192,25 @@ export function TtsScreen({
             startTextOffset !== undefined
               ? nearestSpeechOffset(nextContent, startTextOffset)
               : savedTtsProgress?.chapterId === chapterId
-                ? nearestSpeechOffset(nextContent, savedTtsProgress.textOffset)
-                : 0;
+              ? nearestSpeechOffset(nextContent, savedTtsProgress.textOffset)
+              : 0;
           setTextOffset(nextOffset);
           setElapsed(savedTtsProgress?.elapsed || 0);
           if (!chapterValue.content?.trim()) {
             setMessage('Chương này chưa có nội dung để nghe.');
           }
-          setChapters(
-            offlineChapters.length
-              ? offlineChapters.sort((a, b) => a.index - b.index)
-              : [chapterValue],
+          setChapters(previous =>
+            previous.length ? previous : [chapterValue],
           );
-          if (offlineChapters.length > 0) {
-            setChaptersLoading(false);
-          }
           tts.setRate(savedSettings.ttsRate);
           tts.setPitch(savedSettings.ttsPitch);
           setLoading(false);
         },
       )
       .catch(err => {
+        if (!alive) {
+          return;
+        }
         console.error('Error loading chapter content in TTS Screen:', err);
         setMessage(
           err instanceof Error ? err.message : 'Không tải được nội dung nghe.',
@@ -202,8 +242,10 @@ export function TtsScreen({
 
     return () => {
       alive = false;
-      tts.stop().catch(() => undefined);
+      controller.abort();
     };
+    // The chapter list is retained during native queue chapter transitions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId, chapterId, startTextOffset]);
 
   useEffect(() => {
@@ -229,7 +271,7 @@ export function TtsScreen({
   async function persistReadingFromTts(nextOffset = textOffset) {
     const previous = await getProgress(bookId);
     const scrollPercent = percentFromTextOffset(speechContent, nextOffset);
-    await saveProgress({
+    await saveReadingProgress({
       bookId,
       chapterId,
       chapterIndex: chapter?.index || currentIndex + 1,
@@ -240,62 +282,121 @@ export function TtsScreen({
       updatedAt: new Date().toISOString(),
     });
   }
+  persistPositionRef.current = async () => {
+    await persistTtsPosition();
+    await persistReadingFromTts();
+  };
 
   useEffect(() => {
-    if (state !== 'playing') {
-      return;
-    }
-    const timer = setInterval(() => {
-      setElapsed(value => value + 1);
-      setTextOffset(value => {
-        const increment = Math.max(12, Math.round(settings.ttsRate * 24));
-        return Math.min(speechContent.length, value + increment);
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [settings.ttsRate, speechContent.length, state]);
-
-  useEffect(() => {
-    if (state !== 'playing') {
-      return;
-    }
-    const timer = setTimeout(() => {
-      persistTtsPosition().catch(err =>
-        console.error('Error saving TTS progress:', err),
-      );
-    }, 1200);
-    return () => clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [elapsed, state, textOffset]);
-
-  useEffect(() => {
-    if (state !== 'playing' || !speechContent.length) {
-      return;
-    }
-    if (activeSegmentEndRef.current && textOffset < activeSegmentEndRef.current) {
-      return;
-    }
-    const nextSegment = speechSegmentForOffset(
-      speechSegments,
-      activeSegmentEndRef.current + 1,
-    );
-    if (nextSegment && nextSegment.end > activeSegmentEndRef.current) {
-      playFrom(nextSegment.start).catch(err => {
-        console.warn('Cannot autoplay next TTS segment:', err);
-        setState('idle');
-      });
-      return;
-    }
-    if (textOffset >= speechContent.length) {
-      const nextChapter = chapters[currentIndex + 1];
-      if (nextChapter) {
-        openChapter(nextChapter, true);
+    let alive = true;
+    let checking = false;
+    let lastPosition = 0;
+    let lastSegment = '';
+    const applyStatus = (status: Awaited<ReturnType<typeof tts.getStatus>>) => {
+      if (!alive) {
         return;
       }
-      stop(true);
+      setPlayPending(status.state === 'loading' || transitioningRef.current);
+      if (status.chapterId) {
+        const segmentKey = `${status.chapterId}:${status.segmentStart}`;
+        if (segmentKey !== lastSegment) {
+          lastPosition = 0;
+          lastSegment = segmentKey;
+        }
+        activeSegmentStartRef.current = status.segmentStart || 0;
+        activeSegmentEndRef.current = status.segmentEnd || 0;
+        if (status.chapterId !== chapterId) {
+          const queued = tts.getNarrationChapter(status.chapterId);
+          if (queued) {
+            setActiveChapterId(status.chapterId);
+            setContent(queued.content);
+            setElapsed(0);
+            lastPosition = 0;
+          }
+        }
+      }
+      if (status.state === 'playing' || status.state === 'paused') {
+        setState(status.state);
+        if (status.durationMs > 0) {
+          const ratio = Math.min(0.999, status.positionMs / status.durationMs);
+          setTextOffset(
+            activeSegmentStartRef.current +
+              Math.floor(
+                (activeSegmentEndRef.current - activeSegmentStartRef.current) *
+                  ratio,
+              ),
+          );
+          if (status.positionMs >= lastPosition) {
+            setElapsed(
+              value => value + (status.positionMs - lastPosition) / 1000,
+            );
+          }
+          lastPosition = status.positionMs;
+        }
+      } else if (status.state === 'completed' && !transitioningRef.current) {
+        setTextOffset(activeSegmentEndRef.current);
+        setState('idle');
+        void persistPositionRef.current?.();
+      } else if (status.state === 'error') {
+        setState('idle');
+        setRecoveries({});
+        setMessage(
+          status.errorMessage ||
+            'Không phát được âm thanh CIT. Hãy nhấn nghe lại.',
+        );
+      } else if (status.state === 'idle' && !transitioningRef.current) {
+        setState('idle');
+      }
+    };
+    const subscription = tts.subscribe(applyStatus);
+    const errors = tts.subscribeGenerationErrors(error => {
+      if (alive)
+        setMessage(error.message || 'Không tạo được đoạn nghe tiếp theo.');
+    });
+    const recovery = tts.subscribeRecovery(status => {
+      if (alive)
+        setRecoveries(previous =>
+          status.stage === 'all'
+            ? {}
+            : {...previous, [status.stage]: status.attempt},
+        );
+    });
+    const timer = setInterval(async () => {
+      if (checking) {
+        return;
+      }
+      checking = true;
+      try {
+        applyStatus(await tts.getStatus());
+      } catch (err) {
+        console.warn('Cannot read audio status:', err);
+      } finally {
+        checking = false;
+      }
+    }, 400);
+    return () => {
+      alive = false;
+      subscription.remove();
+      errors.remove();
+      recovery.remove();
+      clearInterval(timer);
+    };
+  }, [chapterId]);
+
+  useEffect(() => {
+    if (state !== 'playing') {
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapters, currentIndex, speechContent.length, speechSegments, state, textOffset]);
+    const save = () =>
+      persistPositionRef
+        .current?.()
+        .catch(err => console.error('Error saving TTS progress:', err));
+    const timer = setInterval(save, 3000);
+    return () => {
+      clearInterval(timer);
+      void save();
+    };
+  }, [bookId, chapterId, state]);
 
   useEffect(() => {
     if (sleepLeft <= 0) {
@@ -311,32 +412,81 @@ export function TtsScreen({
     if (sleepMinutes <= 0 || sleepLeft !== 0) {
       return;
     }
-    pauseForSleep().catch(err => {
+    sleepPauseRef.current?.().catch(err => {
       console.error('Error pausing TTS after sleep timer:', err);
     });
   }, [sleepLeft, sleepMinutes]);
 
   async function playFrom(nextOffset = textOffset) {
-    const offset = nearestSpeechOffset(speechContent, nextOffset);
+    if (transitioningRef.current) {
+      return;
+    }
+    const offset = Math.max(0, Math.min(speechContent.length, nextOffset));
     const segment = speechSegmentForOffset(speechSegments, offset);
     if (!segment) {
       throw new Error('Chương này chưa có nội dung để nghe.');
     }
+    transitioningRef.current = true;
+    setPlayPending(true);
+    activeSegmentStartRef.current = segment.start;
     activeSegmentEndRef.current = segment.end;
-    setTextOffset(segment.start);
-    await persistTtsPosition(segment.start, elapsed);
-    await tts.speak(segment.text, {
-      title: chapter?.title || 'Đang đọc truyện',
-      subtitle: book?.title || 'Novel Fever',
-      coverUrl: book?.coverUrl,
-    });
-    setState('playing');
+    try {
+      setTextOffset(segment.start);
+      await persistTtsPosition(segment.start, elapsed);
+      const narrationBook = book;
+      let chapterList = chapters;
+      const started = await tts.startNarration(
+        {
+          chapterId,
+          content: speechContent,
+          title: chapter?.title || 'Đang đọc truyện',
+          subtitle: book?.title || 'Mặc Thư Các',
+          coverUrl: book?.coverUrl,
+        },
+        async currentChapterId => {
+          if (chapterList.length <= 1) chapterList = await getChapters(bookId);
+          const index = chapterList.findIndex(
+            item => item.id === currentChapterId,
+          );
+          const next = index >= 0 ? chapterList[index + 1] : undefined;
+          if (!next) return undefined;
+          const offline = await getOfflineChapter(next.id);
+          const full = offline?.content
+            ? offline
+            : await getChapter(
+                bookId,
+                next.id,
+                (await getAuthToken()) || undefined,
+              );
+          if (!full.content?.trim())
+            throw new Error('Chương tiếp theo chưa có nội dung nghe.');
+          return {
+            chapterId: next.id,
+            content: full.content,
+            title: full.title,
+            subtitle: narrationBook?.title,
+            coverUrl: narrationBook?.coverUrl,
+          } satisfies NarrationChapter;
+        },
+        segment.start,
+      );
+      if (!started) {
+        return;
+      }
+      if (tts.state === 'playing') {
+        setState('playing');
+      }
+    } finally {
+      transitioningRef.current = false;
+      setPlayPending(false);
+    }
   }
 
   useEffect(() => {
     if (!startPlaying || loading || !content.trim()) {
       return;
     }
+    if (tts.getNarrationChapter(chapterId)) return;
     if (autoplayedRef.current === chapterId) {
       return;
     }
@@ -356,39 +506,43 @@ export function TtsScreen({
     tts.setRate(next.ttsRate);
     tts.setPitch(next.ttsPitch);
     await saveSettings(next);
-    if (state === 'playing') {
-      try {
-        await playFrom(textOffset);
-      } catch (err) {
-        console.warn('Cannot update TTS settings while playing:', err);
-        setState('idle');
-        setMessage(
-          err instanceof Error
-            ? err.message
-            : 'Không áp dụng được cài đặt nghe.',
-        );
-      }
-    }
   }
 
-  async function updateSource(next: TtsSource) {
-    setSource(next);
-    tts.setSource(next);
-    await AsyncStorage.setItem(TTS_SOURCE_KEY, next);
-    if (state === 'playing') {
-      try {
-        await playFrom(textOffset);
-      } catch (err) {
-        console.warn('Cannot switch TTS source:', err);
-        setState('idle');
-        setMessage(
-          err instanceof Error
-            ? err.message
-            : 'Không đổi được nguồn nghe trên máy này.',
-        );
-      }
-    }
+  async function updateVoice(next: string) {
+    await tts.stop();
+    setState('idle');
+    setVoiceId(next);
+    tts.setVoice(next);
+    await AsyncStorage.setItem(TTS_VOICE_KEY, next);
   }
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      return;
+    }
+    let alive = true;
+    setVoicesLoading(true);
+    tts
+      .getVoices()
+      .then(list => {
+        if (alive) {
+          setVoices(list);
+        }
+      })
+      .catch(err => {
+        if (alive) {
+          setMessage(err.message);
+        }
+      })
+      .finally(() => {
+        if (alive) {
+          setVoicesLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [settingsOpen]);
 
   async function openBackgroundPlaybackSettings() {
     try {
@@ -403,12 +557,21 @@ export function TtsScreen({
   }
 
   async function togglePlay() {
+    if (playPendingRef.current) {
+      return;
+    }
+    playPendingRef.current = true;
+    setPlayPending(true);
     try {
       setMessage('');
       if (state === 'playing') {
         await persistTtsPosition();
         await tts.pause();
         setState('paused');
+        return;
+      }
+      if (state === 'paused' && (await tts.resume())) {
+        setState('playing');
         return;
       }
       await playFrom(textOffset);
@@ -420,22 +583,9 @@ export function TtsScreen({
           ? err.message
           : 'Không phát được giọng đọc trên máy này.',
       );
-    }
-  }
-
-  async function stop(clearSaved = false) {
-    try {
-      await tts.stop();
-      if (clearSaved) {
-        await removeTtsProgress(bookId, chapterId);
-      } else {
-        await persistTtsPosition();
-      }
-      setElapsed(0);
-      setTextOffset(0);
-      setState('idle');
-    } catch (err) {
-      console.error('Error stopping TTS:', err);
+    } finally {
+      playPendingRef.current = false;
+      setPlayPending(false);
     }
   }
 
@@ -450,36 +600,46 @@ export function TtsScreen({
       console.error('Error pausing TTS:', err);
     }
   }
+  sleepPauseRef.current = pauseForSleep;
 
   function openChapter(nextChapter?: Chapter, autoplay = false) {
     if (!nextChapter) {
       return;
     }
     setDrawerOpen(false);
+    if (nextChapter.id === chapterId) {
+      return;
+    }
     persistTtsPosition().catch(() => undefined);
     tts.stop().catch(() => undefined);
     setElapsed(0);
     setState('idle');
-    setScreen({
+    replace({
       name: 'tts',
       bookId,
       chapterId: nextChapter.id,
       startPlaying: autoplay,
+      backScreen,
     });
   }
+  drawerSelectRef.current = item => openChapter(item, state === 'playing');
 
   async function seekTo(locationX: number) {
+    if (transitioningRef.current) {
+      return;
+    }
     if (!progressWidth) {
       return;
     }
-    const nextProgress = Math.max(
-      0,
-      Math.min(1, locationX / progressWidth),
-    );
+    const nextProgress = Math.max(0, Math.min(1, locationX / progressWidth));
     const nextOffset = textOffsetFromPercent(speechContent, nextProgress);
     setTextOffset(nextOffset);
-    if (state === 'playing') {
+    if (state === 'paused') {
+      await tts.stop();
+      setState('idle');
+    } else if (state === 'playing') {
       try {
+        await tts.stop();
         await playFrom(nextOffset);
       } catch (err) {
         console.warn('Cannot seek TTS:', err);
@@ -516,29 +676,35 @@ export function TtsScreen({
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
   }
 
-  async function backToReader() {
-    await persistTtsPosition();
-    await persistReadingFromTts();
-    setScreen({
+  function backToReader() {
+    void Promise.all([persistTtsPosition(), persistReadingFromTts()]).catch(
+      error => console.error('Error saving listening position:', error),
+    );
+    returnToReader({
       name: 'reader',
       bookId,
       chapterId,
       startScrollPercent: progress,
+      backScreen:
+        backScreen?.name === 'reader' ? backScreen.backScreen : backScreen,
     });
   }
+  useScreenBack(() => {
+    backToReader();
+    return true;
+  });
 
   return (
     <SafeAreaView style={styles.ttsSafe}>
       <View style={styles.ttsTop}>
         <Pressable
           style={styles.ttsBackButton}
+          accessibilityRole="button"
+          accessibilityLabel="Quay lại đọc truyện"
           onPress={() => {
-            backToReader().catch(err => {
-              console.error('Error returning to reader:', err);
-              setScreen({name: 'reader', bookId, chapterId});
-            });
+            backToReader();
           }}>
-          <Text style={styles.ttsBackIcon}>‹</Text>
+          <AppIcon name="back" color="#1e293b" />
         </Pressable>
         <Text style={styles.ttsHeaderTitle} numberOfLines={1}>
           {book?.title || chapter?.title || 'Nghe truyện'}
@@ -550,17 +716,17 @@ export function TtsScreen({
         <Pressable
           style={styles.ttsTopAction}
           onPress={() => setDrawerOpen(true)}>
-          <Text style={styles.ttsTopIcon}>☰</Text>
+          <AppIcon name="chapters" color="#1e293b" />
           <Text style={styles.ttsTopText}>D.S Chương</Text>
         </Pressable>
         <Pressable
           style={styles.ttsTopAction}
           onPress={() => setSettingsOpen(true)}>
-          <Text style={styles.ttsTopIcon}>⚙</Text>
+          <AppIcon name="settings" color="#1e293b" />
           <Text style={styles.ttsTopText}>Cài đặt</Text>
         </Pressable>
         <View style={styles.ttsTopAction}>
-          <Text style={styles.ttsTopIcon}>?</Text>
+          <AppIcon name="help" color="#1e293b" />
           <Text style={styles.ttsTopText}>Hướng dẫn</Text>
         </View>
       </View>
@@ -578,25 +744,39 @@ export function TtsScreen({
               currentIndex <= 0 && styles.ttsControlDisabled,
             ]}
             disabled={currentIndex <= 0}
+            accessibilityRole="button"
+            accessibilityLabel="Chương trước"
             onPress={() => openChapter(chapters[currentIndex - 1])}>
-            <Text
-              style={[
-                styles.ttsSkip,
-                currentIndex <= 0 && styles.ttsSkipDisabled,
-              ]}>
-              ‹
-            </Text>
+            <AppIcon
+              name="prev"
+              size={30}
+              color={currentIndex <= 0 ? '#cbd5e1' : '#1e293b'}
+            />
           </Pressable>
           <Pressable
             style={[
               styles.ttsPlayButton,
               (loading || !content.trim()) && styles.ttsControlDisabled,
             ]}
-            disabled={loading || !content.trim()}
+            disabled={loading || playPending || !content.trim()}
+            accessibilityRole="button"
+            accessibilityLabel={
+              state === 'playing' ? 'Tạm dừng' : 'Phát truyện'
+            }
+            accessibilityState={{
+              busy: playPending,
+              disabled: loading || playPending || !content.trim(),
+            }}
             onPress={togglePlay}>
-            <Text style={styles.ttsPlayText}>
-              {state === 'playing' ? 'Ⅱ' : '▶'}
-            </Text>
+            {playPending ? (
+              <ActivityIndicator size="large" color="#fff" />
+            ) : (
+              <AppIcon
+                name={state === 'playing' ? 'pause' : 'play'}
+                size={40}
+                color="#fff"
+              />
+            )}
           </Pressable>
           <Pressable
             style={[
@@ -604,14 +784,16 @@ export function TtsScreen({
               currentIndex >= chapters.length - 1 && styles.ttsControlDisabled,
             ]}
             disabled={currentIndex >= chapters.length - 1}
+            accessibilityRole="button"
+            accessibilityLabel="Chương sau"
             onPress={() => openChapter(chapters[currentIndex + 1])}>
-            <Text
-              style={[
-                styles.ttsSkip,
-                currentIndex >= chapters.length - 1 && styles.ttsSkipDisabled,
-              ]}>
-              ›
-            </Text>
+            <AppIcon
+              name="next"
+              size={30}
+              color={
+                currentIndex >= chapters.length - 1 ? '#cbd5e1' : '#1e293b'
+              }
+            />
           </Pressable>
         </View>
 
@@ -632,236 +814,268 @@ export function TtsScreen({
           </View>
         </View>
 
-        <Text style={styles.ttsNowTitle} numberOfLines={2}>
-          {loading
-            ? 'Đang tải nội dung nghe...'
-            : `${chapter?.title || 'Chưa có chương'} · ${
-                source === 'online' ? 'Online' : 'Offline'
-              }`}
-        </Text>
+        <ScrollView
+          key={`${chapterId}:${currentSpeechSegment?.start ?? 0}`}
+          style={styles.ttsPassage}
+          showsVerticalScrollIndicator={false}>
+          <Text style={styles.ttsPassageText}>
+            {loading
+              ? 'Đang tải nội dung nghe...'
+              : currentSpeechSegment?.text ||
+                'Chương này chưa có nội dung để nghe.'}
+          </Text>
+        </ScrollView>
         {message ? <Text style={styles.ttsMessage}>{message}</Text> : null}
+        {recoveryAttempt > 0 ? (
+          <Text style={styles.ttsMessage}>
+            Mất kết nối, đang thử lại {recoveryAttempt}/5…
+          </Text>
+        ) : null}
 
         <Pressable style={styles.ttsSleepButton} onPress={openSleepTimer}>
-          <Text style={styles.ttsSleepIcon}>◔</Text>
+          <AppIcon name="timer" size={24} color="#1e293b" />
           <Text style={styles.ttsSleepText}>
             {sleepMinutes ? `Tạm dừng sau ${formatSleepLeft()}` : 'Hẹn Giờ Tắt'}
           </Text>
         </Pressable>
+        {loading ? (
+          <LoadingState overlay label="Đang tải nội dung nghe..." />
+        ) : null}
       </View>
 
       {drawerOpen ? (
-        <View style={styles.ttsOverlay}>
-          <Pressable
-            style={styles.ttsOverlayDim}
-            onPress={() => setDrawerOpen(false)}
-          />
-          <View style={styles.ttsChapterDrawer}>
-            {chaptersLoading ? (
-              <View
-                style={{
-                  flex: 1,
-                  justifyContent: 'center',
-                  alignItems: 'center',
-                }}>
-                <ActivityIndicator size="large" color="#1b6f96" />
-              </View>
-            ) : (
-              <ScrollView showsVerticalScrollIndicator={false}>
-                {chapters.map((item, index) => (
+        <ChapterDrawer
+          chapters={chapters}
+          chapterId={chapterId}
+          loading={chaptersLoading}
+          onClose={closeDrawer}
+          onSelect={selectDrawerChapter}
+        />
+      ) : null}
+      {settingsOpen ? (
+        <Modal
+          transparent
+          visible
+          animationType="fade"
+          onRequestClose={() => {
+            if (voicePickerOpen) {
+              setVoicePickerOpen(false);
+            } else {
+              setSettingsOpen(false);
+            }
+          }}>
+          <View style={styles.ttsOverlay}>
+            <Pressable
+              style={styles.ttsOverlayDim}
+              onPress={() => {
+                setVoicePickerOpen(false);
+                setSettingsOpen(false);
+              }}
+            />
+            <View style={styles.ttsSettingsSheet}>
+              <Text style={styles.ttsSheetTitle}>Cài đặt</Text>
+              <Text style={styles.ttsSourceText}>Dev by Viết Công💗.</Text>
+              <Pressable
+                accessibilityRole="combobox"
+                accessibilityLabel="Chọn giọng đọc"
+                accessibilityState={{
+                  expanded: voicePickerOpen,
+                  disabled: voicesLoading || !voices.length,
+                }}
+                disabled={voicesLoading || !voices.length}
+                style={styles.ttsVoiceCombo}
+                onPress={() => setVoicePickerOpen(value => !value)}>
+                <Text style={styles.ttsVoiceValue} numberOfLines={1}>
+                  {voices.find(item => item.id === voiceId)?.name ||
+                    voiceId ||
+                    voices[0]?.name ||
+                    (voicesLoading
+                      ? 'Đang tải giọng đọc...'
+                      : 'Chưa có giọng đọc')}
+                </Text>
+                {voicesLoading ? (
+                  <ActivityIndicator size="small" />
+                ) : (
+                  <AppIcon name="chevronDown" size={20} color="#64748b" />
+                )}
+              </Pressable>
+              {voicePickerOpen ? (
+                <FlatList
+                  style={styles.ttsVoiceDropdown}
+                  data={voices}
+                  keyExtractor={item => item.id}
+                  showsVerticalScrollIndicator={false}
+                  renderItem={({item, index}) => (
+                    <Pressable
+                      accessibilityRole="radio"
+                      accessibilityState={{
+                        checked:
+                          item.id === voiceId || (!voiceId && index === 0),
+                      }}
+                      style={[
+                        styles.ttsVoiceOption,
+                        (item.id === voiceId || (!voiceId && index === 0)) &&
+                          styles.ttsSourceOptionActive,
+                      ]}
+                      onPress={() => {
+                        setVoicePickerOpen(false);
+                        updateVoice(item.id).catch(err =>
+                          setMessage(err.message),
+                        );
+                      }}>
+                      <Text style={styles.ttsSourceText}>{item.name}</Text>
+                    </Pressable>
+                  )}
+                />
+              ) : null}
+              {Platform.OS === 'android' ? (
+                <>
+                  <Text style={styles.ttsSettingLabel}>Chạy nền</Text>
                   <Pressable
-                    key={item.id}
-                    style={[
-                      styles.ttsChapterRow,
-                      item.id === chapterId && styles.ttsChapterRowActive,
-                    ]}
-                    onPress={() => openChapter(item)}>
-                    <Text style={styles.ttsChapterIndex}>{index + 1}</Text>
-                    <Text style={styles.ttsChapterName} numberOfLines={2}>
-                      {item.title}
-                      {item.createdAt
-                        ? ` (${item.createdAt.slice(0, 16).replace('T', ' ')})`
-                        : ''}
+                    style={styles.ttsBackgroundButton}
+                    onPress={openBackgroundPlaybackSettings}>
+                    <Text style={styles.ttsBackgroundButtonText}>
+                      {batteryOptimized
+                        ? 'Mở cài đặt pin để cho phép chạy nền'
+                        : 'Đã tắt tối ưu pin cho app'}
                     </Text>
                   </Pressable>
-                ))}
-              </ScrollView>
-            )}
-          </View>
-        </View>
-      ) : null}
-
-      {settingsOpen ? (
-        <View style={styles.ttsOverlay}>
-          <Pressable
-            style={styles.ttsOverlayDim}
-            onPress={() => setSettingsOpen(false)}
-          />
-          <View style={styles.ttsSettingsSheet}>
-            <Text style={styles.ttsSheetTitle}>Cài đặt</Text>
-            <Text style={styles.ttsSettingLabel}>Nguồn nghe</Text>
-            <View style={styles.ttsSourceRow}>
-              {[
-                ['online', 'Google (Online)'],
-                ['offline', 'Máy (Offline)'],
-              ].map(([id, label]) => (
+                </>
+              ) : null}
+              <Text style={styles.ttsSettingLabel}>
+                Tốc độ {(settings.ttsRate * 2).toFixed(1)}x
+              </Text>
+              <View style={styles.ttsAdjustRow}>
                 <Pressable
-                  key={id}
-                  style={[
-                    styles.ttsSourceOption,
-                    source === id && styles.ttsSourceOptionActive,
-                  ]}
-                  onPress={() => updateSource(id as TtsSource)}>
-                  <Text
+                  style={styles.ttsAdjustButton}
+                  onPress={() =>
+                    update({
+                      ...settings,
+                      ttsRate: Math.max(
+                        0.1,
+                        Number((settings.ttsRate - 0.05).toFixed(2)),
+                      ),
+                    })
+                  }>
+                  <AppIcon name="minus" size={20} color="#1e293b" />
+                </Pressable>
+                <View style={styles.ttsAdjustTrack}>
+                  <View
                     style={[
-                      styles.ttsSourceText,
-                      source === id && styles.ttsSourceTextActive,
-                    ]}>
-                    {label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            {Platform.OS === 'android' ? (
-              <>
-                <Text style={styles.ttsSettingLabel}>Chạy nền</Text>
+                      styles.ttsAdjustFill,
+                      {
+                        width: `${Math.min(
+                          100,
+                          (settings.ttsRate / 1.5) * 100,
+                        )}%`,
+                      },
+                    ]}
+                  />
+                </View>
                 <Pressable
-                  style={styles.ttsBackgroundButton}
-                  onPress={openBackgroundPlaybackSettings}>
-                  <Text style={styles.ttsBackgroundButtonText}>
-                    {batteryOptimized
-                      ? 'Mở cài đặt pin để cho phép chạy nền'
-                      : 'Đã tắt tối ưu pin cho app'}
-                  </Text>
+                  style={styles.ttsAdjustButton}
+                  onPress={() =>
+                    update({
+                      ...settings,
+                      ttsRate: Math.min(
+                        1.5,
+                        Number((settings.ttsRate + 0.05).toFixed(2)),
+                      ),
+                    })
+                  }>
+                  <AppIcon name="plus" size={20} color="#1e293b" />
                 </Pressable>
-              </>
-            ) : null}
-            <Text style={styles.ttsSettingLabel}>
-              Tốc độ {(settings.ttsRate * 2).toFixed(1)}x
-            </Text>
-            <View style={styles.ttsAdjustRow}>
-              <Pressable
-                style={styles.ttsAdjustButton}
-                onPress={() =>
-                  update({
-                    ...settings,
-                    ttsRate: Math.max(
-                      0.1,
-                      Number((settings.ttsRate - 0.05).toFixed(2)),
-                    ),
-                  })
-                }>
-                <Text style={styles.ttsAdjustText}>−</Text>
-              </Pressable>
-              <View style={styles.ttsAdjustTrack}>
-                <View
-                  style={[
-                    styles.ttsAdjustFill,
-                    {
-                      width: `${Math.min(
-                        100,
-                        (settings.ttsRate / 1.5) * 100,
-                      )}%`,
-                    },
-                  ]}
-                />
               </View>
-              <Pressable
-                style={styles.ttsAdjustButton}
-                onPress={() =>
-                  update({
-                    ...settings,
-                    ttsRate: Math.min(
-                      1.5,
-                      Number((settings.ttsRate + 0.05).toFixed(2)),
-                    ),
-                  })
-                }>
-                <Text style={styles.ttsAdjustText}>＋</Text>
-              </Pressable>
-            </View>
-            <Text style={styles.ttsSettingLabel}>
-              Tông {settings.ttsPitch.toFixed(1)}
-            </Text>
-            <View style={styles.ttsAdjustRow}>
-              <Pressable
-                style={styles.ttsAdjustButton}
-                onPress={() =>
-                  update({
-                    ...settings,
-                    ttsPitch: Math.max(
-                      0.5,
-                      Number((settings.ttsPitch - 0.1).toFixed(1)),
-                    ),
-                  })
-                }>
-                <Text style={styles.ttsAdjustText}>−</Text>
-              </Pressable>
-              <View style={styles.ttsAdjustTrack}>
-                <View
-                  style={[
-                    styles.ttsAdjustFill,
-                    {width: `${Math.min(100, settings.ttsPitch * 50)}%`},
-                  ]}
-                />
+              <Text style={styles.ttsSettingLabel}>
+                Tông {settings.ttsPitch.toFixed(1)}
+              </Text>
+              <View style={styles.ttsAdjustRow}>
+                <Pressable
+                  style={styles.ttsAdjustButton}
+                  onPress={() =>
+                    update({
+                      ...settings,
+                      ttsPitch: Math.max(
+                        0.5,
+                        Number((settings.ttsPitch - 0.1).toFixed(1)),
+                      ),
+                    })
+                  }>
+                  <AppIcon name="minus" size={20} color="#1e293b" />
+                </Pressable>
+                <View style={styles.ttsAdjustTrack}>
+                  <View
+                    style={[
+                      styles.ttsAdjustFill,
+                      {width: `${Math.min(100, settings.ttsPitch * 50)}%`},
+                    ]}
+                  />
+                </View>
+                <Pressable
+                  style={styles.ttsAdjustButton}
+                  onPress={() =>
+                    update({
+                      ...settings,
+                      ttsPitch: Math.min(
+                        2,
+                        Number((settings.ttsPitch + 0.1).toFixed(1)),
+                      ),
+                    })
+                  }>
+                  <AppIcon name="plus" size={20} color="#1e293b" />
+                </Pressable>
               </View>
-              <Pressable
-                style={styles.ttsAdjustButton}
-                onPress={() =>
-                  update({
-                    ...settings,
-                    ttsPitch: Math.min(
-                      2,
-                      Number((settings.ttsPitch + 0.1).toFixed(1)),
-                    ),
-                  })
-                }>
-                <Text style={styles.ttsAdjustText}>＋</Text>
-              </Pressable>
             </View>
           </View>
-        </View>
+        </Modal>
       ) : null}
 
       {sleepInputOpen ? (
-        <View style={styles.ttsOverlay}>
-          <Pressable
-            style={styles.ttsOverlayDim}
-            onPress={() => setSleepInputOpen(false)}
-          />
-          <View style={styles.ttsSleepSheet}>
-            <Text style={styles.ttsSheetTitle}>Hẹn giờ tắt</Text>
-            <Text style={styles.ttsSettingLabel}>Nhập số phút</Text>
-            <TextInput
-              style={styles.ttsSleepInput}
-              keyboardType="number-pad"
-              value={sleepDraft}
-              onChangeText={value =>
-                setSleepDraft(value.replace(/[^0-9]/g, '').slice(0, 3))
-              }
-              placeholder="15"
-              placeholderTextColor="#94a3b8"
+        <Modal
+          transparent
+          visible
+          animationType="fade"
+          onRequestClose={() => setSleepInputOpen(false)}>
+          <View style={styles.ttsOverlay}>
+            <Pressable
+              style={styles.ttsOverlayDim}
+              onPress={() => setSleepInputOpen(false)}
             />
-            {sleepMinutes ? (
-              <Pressable
-                style={styles.ttsSleepClearButton}
-                onPress={cancelSleepTimer}>
-                <Text style={styles.ttsSleepClearText}>Hủy hẹn giờ</Text>
-              </Pressable>
-            ) : null}
-            <View style={styles.ttsSleepActions}>
-              <Pressable
-                style={styles.ttsSleepCancelButton}
-                onPress={() => setSleepInputOpen(false)}>
-                <Text style={styles.ttsSleepCancelText}>Đóng</Text>
-              </Pressable>
-              <Pressable
-                style={styles.ttsSleepConfirmButton}
-                onPress={confirmSleepTimer}>
-                <Text style={styles.ttsSleepConfirmText}>Đồng ý</Text>
-              </Pressable>
+            <View style={styles.ttsSleepSheet}>
+              <Text style={styles.ttsSheetTitle}>Hẹn giờ tắt</Text>
+              <Text style={styles.ttsSettingLabel}>Nhập số phút</Text>
+              <TextInput
+                style={styles.ttsSleepInput}
+                keyboardType="number-pad"
+                value={sleepDraft}
+                onChangeText={value =>
+                  setSleepDraft(value.replace(/[^0-9]/g, '').slice(0, 3))
+                }
+                placeholder="15"
+                placeholderTextColor="#94a3b8"
+              />
+              {sleepMinutes ? (
+                <Pressable
+                  style={styles.ttsSleepClearButton}
+                  onPress={cancelSleepTimer}>
+                  <Text style={styles.ttsSleepClearText}>Hủy hẹn giờ</Text>
+                </Pressable>
+              ) : null}
+              <View style={styles.ttsSleepActions}>
+                <Pressable
+                  style={styles.ttsSleepCancelButton}
+                  onPress={() => setSleepInputOpen(false)}>
+                  <Text style={styles.ttsSleepCancelText}>Đóng</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.ttsSleepConfirmButton}
+                  onPress={confirmSleepTimer}>
+                  <Text style={styles.ttsSleepConfirmText}>Đồng ý</Text>
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
+        </Modal>
       ) : null}
     </SafeAreaView>
   );

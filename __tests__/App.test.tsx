@@ -12,16 +12,7 @@ jest.mock('@react-native-async-storage/async-storage', () =>
   require('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 );
 
-jest.mock('react-native-tts', () => ({
-  addEventListener: () => ({remove: () => undefined}),
-  getInitStatus: () => Promise.resolve(),
-  requestInstallEngine: () => Promise.resolve(),
-  setDefaultLanguage: () => Promise.resolve(),
-  setDefaultRate: () => undefined,
-  setDefaultPitch: () => undefined,
-  speak: () => Promise.resolve(),
-  stop: () => Promise.resolve(),
-}));
+
 
 jest.mock('../src/screen/ExploreScreen', () => ({
   ExploreScreen: () => null,
@@ -34,7 +25,11 @@ it('renders correctly', () => {
   (BackHandler as unknown as {addEventListener: jest.Mock}).addEventListener =
     jest.fn(() => ({remove: jest.fn()}));
 
+  let tree: ReturnType<typeof renderer.create> | undefined;
   act(() => {
-    renderer.create(<App />);
+    tree = renderer.create(<App />);
+  });
+  act(() => {
+    tree?.unmount();
   });
 });

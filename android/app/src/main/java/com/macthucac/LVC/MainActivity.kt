@@ -1,4 +1,4 @@
-package com.vcong.novelfever
+package com.macthucac.LVC
 
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate

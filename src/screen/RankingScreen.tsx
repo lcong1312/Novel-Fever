@@ -1,6 +1,6 @@
-import React, {useEffect, useState} from 'react';
+import React, {useCallback, useEffect, useState} from 'react';
 import {
-  ActivityIndicator,
+  FlatList,
   Image,
   Pressable,
   SafeAreaView,
@@ -8,16 +8,14 @@ import {
   Text,
   View,
 } from 'react-native';
-import {getRankings, listBooks} from '../services/api';
-import {
-  getAnyScreenCache,
-  isScreenCacheFresh,
-  patchScreenCache,
-  setScreenCache,
-} from '../services/screenCache';
-import type {Book, Screen} from '../types';
-import {BottomNav, compact, coverSource} from './common';
+import {getRankings} from '../services/api';
+import {usePagedBooks} from '../services/usePagedBooks';
+import {ListRefreshFeedback, ListMoreFeedback} from './PagedListFeedback';
+import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
+import type {Screen} from '../types';
+import {AppIcon, BottomNav, compact, coverSource} from './common';
 import {styles} from './styles';
+import {LoadingState, EmptyState} from './LoadingState';
 
 const dartRankingTabs = [
   ['views', 'Xem nhiều'],
@@ -26,12 +24,6 @@ const dartRankingTabs = [
 ] as const;
 
 type RankingType = (typeof dartRankingTabs)[number][0];
-
-type RankingCache = {
-  books: Book[];
-  page: number;
-  hasNextPage: boolean;
-};
 
 type RankingStateCache = {
   type: RankingType;
@@ -46,138 +38,89 @@ export function RankingScreen({
     'screen:ranking:state',
   );
   const [type, setType] = useState<RankingType>(stateCache?.type || 'views');
-  const listCacheKey = `screen:ranking:${type}`;
-  const cachedList = getAnyScreenCache<RankingCache>(listCacheKey);
-  const [books, setBooks] = useState<Book[]>(cachedList?.books || []);
-  const [loading, setLoading] = useState(!cachedList);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(cachedList?.page || 1);
-  const [hasNextPage, setHasNextPage] = useState(
-    cachedList?.hasNextPage ?? true,
+  const listCacheKey = `screen:ranking:v3:${type}`;
+  const loadPage = useCallback(
+    (page: number) => getRankings({gender: 1, kind: 1, type, limit: 20, page}),
+    [type],
   );
-
+  const list = usePagedBooks(listCacheKey, loadPage);
   useEffect(() => {
-    let alive = true;
     patchScreenCache<RankingStateCache>('screen:ranking:state', {type});
-    const nextCachedList = getAnyScreenCache<RankingCache>(listCacheKey);
-    if (nextCachedList) {
-      setBooks(nextCachedList.books);
-      setPage(nextCachedList.page);
-      setHasNextPage(nextCachedList.hasNextPage);
-    }
-    if (isScreenCacheFresh(listCacheKey)) {
-      setLoading(false);
-      return () => {
-        alive = false;
-      };
-    }
-    setLoading(!nextCachedList);
-    setPage(1);
-    setHasNextPage(true);
-    getRankings({gender: 1, kind: 1, type, limit: 20, page: 1})
-      .then(res => {
-        if (alive) {
-          setBooks(res.books);
-          setHasNextPage(!!res.pagination?.next);
-          setScreenCache<RankingCache>(listCacheKey, {
-            books: res.books,
-            page: 1,
-            hasNextPage: !!res.pagination?.next,
-          });
-        }
-      })
-      .catch(err => {
-        console.error('Error loading ranking data:', err);
-        if (alive) {
-          listBooks().then(value => {
-            setBooks(value);
-            setScreenCache<RankingCache>(listCacheKey, {
-              books: value,
-              page: 1,
-              hasNextPage: false,
-            });
-          });
-        }
-      })
-      .finally(() => {
-        if (alive) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      alive = false;
-    };
   }, [type]);
-
-  const loadMore = () => {
-    if (loading || loadingMore || !hasNextPage) {
-      return;
-    }
-    setLoadingMore(true);
-    const nextPage = page + 1;
-    getRankings({gender: 1, kind: 1, type, limit: 20, page: nextPage})
-      .then(res => {
-        setBooks(prev => {
-          const nextBooks = [...prev, ...res.books];
-          setScreenCache<RankingCache>(listCacheKey, {
-            books: nextBooks,
-            page: nextPage,
-            hasNextPage: !!res.pagination?.next,
-          });
-          return nextBooks;
-        });
-        setPage(nextPage);
-        setHasNextPage(!!res.pagination?.next);
-      })
-      .catch(err => {
-        console.error('Error loading more ranking data:', err);
-      })
-      .finally(() => {
-        setLoadingMore(false);
-      });
-  };
 
   return (
     <SafeAreaView style={styles.app}>
-      <ScrollView
-        contentContainerStyle={styles.tabScreen}
+      <FlatList
         showsVerticalScrollIndicator={false}
-        scrollEventThrottle={400}
-        onScroll={event => {
-          const {layoutMeasurement, contentOffset, contentSize} =
-            event.nativeEvent;
-          const isNearBottom =
-            layoutMeasurement.height + contentOffset.y >=
-            contentSize.height - 100;
-          if (isNearBottom) {
-            loadMore();
-          }
-        }}>
-        <View style={styles.filterRow}>
-          <Pressable style={[styles.filterPill, styles.monthPill]}>
-            <Text style={styles.filterText}>6/2026</Text>
-          </Pressable>
-        </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <View style={styles.rankingTabs}>
-            {dartRankingTabs.map(([id, label]) => (
-              <Pressable key={id} onPress={() => setType(id)}>
-                <Text
-                  style={[styles.rankTab, type === id && styles.rankTabActive]}>
-                  {label}
-                </Text>
-              </Pressable>
-            ))}
+        style={{flex: 1}}
+        contentContainerStyle={[styles.tabScreen, {flexGrow: 1}]}
+        data={list.books}
+        keyExtractor={book => book.id}
+        initialNumToRender={8}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        onEndReached={() => {
+          void list.loadMore();
+        }}
+        refreshing={list.refreshing}
+        onRefresh={() => {
+          void list.refresh();
+        }}
+        onEndReachedThreshold={0.5}
+        ListHeaderComponent={
+          <View>
+            <ListRefreshFeedback
+              refreshing={list.refreshing}
+              error={list.error}
+              hasBooks={list.books.length > 0}
+              onRetry={() => {
+                void list.refresh();
+              }}
+            />
+            <View style={styles.filterRow}>
+              <View style={styles.filterPill}>
+                <Text style={styles.filterText}>Tất cả thời gian</Text>
+              </View>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={styles.rankingTabs}>
+                {dartRankingTabs.map(([id, label]) => (
+                  <Pressable key={id} onPress={() => setType(id)}>
+                    <Text
+                      style={[
+                        styles.rankTab,
+                        type === id && styles.rankTabActive,
+                      ]}>
+                      {label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </ScrollView>
           </View>
-        </ScrollView>
-        {loading && books.length === 0 ? (
-          <ActivityIndicator
-            style={styles.loading}
-            color="#1b6f96"
-            size="large"
+        }
+        ListEmptyComponent={
+          list.loading ? (
+            <LoadingState label="Đang tải bảng xếp hạng..." />
+          ) : (
+            <EmptyState
+              message={list.error || 'Chưa có dữ liệu xếp hạng.'}
+              onRetry={() => {
+                void list.refresh();
+              }}
+            />
+          )
+        }
+        ListFooterComponent={
+          <ListMoreFeedback
+            loading={list.loadingMore}
+            error={list.moreError}
+            onRetry={() => {
+              void list.retryMore();
+            }}
           />
-        ) : null}
-        {books.map((book, index) => (
+        }
+        renderItem={({item: book, index}) => (
           <Pressable
             key={`${book.id}-${index}`}
             style={styles.rankingRow}
@@ -205,17 +148,32 @@ export function RankingScreen({
               <Text style={styles.rankAuthor} numberOfLines={1}>
                 {book.author || 'Đang cập nhật'}
               </Text>
-              <Text style={styles.rankStats}>
-                ☆ {book.reviewScore || '4.9'} ▣{' '}
-                {compact(book.viewCount || book.voteCount)}
-              </Text>
+              <View
+                style={{flexDirection: 'row', alignItems: 'center', gap: 5}}>
+                <AppIcon name="star" size={14} color="#94a3b8" />
+                <Text style={styles.rankStats}>
+                  {compact(
+                    type === 'views'
+                      ? book.viewCount
+                      : type === 'votes'
+                      ? book.voteCount
+                      : book.likeCount,
+                  )}{' '}
+                  {type === 'views'
+                    ? 'lượt xem'
+                    : type === 'votes'
+                    ? 'đề cử'
+                    : 'yêu thích'}
+                </Text>
+                <AppIcon name="book" size={14} color="#94a3b8" />
+                <Text style={styles.rankStats}>
+                  {compact(book.chapterCount)} chương
+                </Text>
+              </View>
             </View>
           </Pressable>
-        ))}
-        {loadingMore ? (
-          <ActivityIndicator style={{marginVertical: 12}} />
-        ) : null}
-      </ScrollView>
+        )}
+      />
       <BottomNav active="ranking" setScreen={setScreen} />
     </SafeAreaView>
   );

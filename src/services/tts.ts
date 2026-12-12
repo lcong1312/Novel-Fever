@@ -1,227 +1,461 @@
-import {NativeModules, PermissionsAndroid, Platform} from 'react-native';
-import Tts from 'react-native-tts';
+import {
+  DeviceEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+} from 'react-native';
+import {API_CONFIG} from '../config';
+import {createSpeechSegments} from './progress';
+import {
+  isRetryableNetworkError,
+  NetworkHttpError,
+  retryNetwork,
+  throwIfAborted,
+} from './networkRetry';
 
 export type TtsState = 'idle' | 'playing' | 'paused';
-export type TtsSource = 'online' | 'offline';
+export type CitVoice = {id: string; name: string; description?: string};
 export type TtsMetadata = {
+  chapterId?: string;
   title?: string;
   subtitle?: string;
   coverUrl?: string;
 };
-
-let state: TtsState = 'idle';
-let rate = 0.5;
-let pitch = 1;
-let source: TtsSource = 'online';
-
-const nativeTts = Tts as typeof Tts & {
-  getInitStatus?: () => Promise<void>;
-  requestInstallEngine?: () => void;
-  requestInstallData?: () => Promise<'success'>;
+type PlaybackStatus = {
+  state: TtsState | 'completed' | 'loading' | 'error';
+  positionMs: number;
+  durationMs: number;
+  chapterId?: string;
+  segmentStart?: number;
+  segmentEnd?: number;
+  queuedSegments?: number;
+  errorMessage?: string;
 };
-const onlineTts = NativeModules.OnlineTts as
-  | {
-      getOfflineStatus?: (
-        language: string,
-      ) => Promise<{
-        usable: boolean;
-        engine?: string;
-        voice?: string;
-        language?: string;
-        reason?: string;
-      }>;
-      startPlaybackService?: (
-        title: string,
-        subtitle: string,
-        coverUrl: string,
-      ) => Promise<boolean>;
-      stopPlaybackService?: () => Promise<boolean>;
-      isIgnoringBatteryOptimizations?: () => Promise<boolean>;
-      openBatteryOptimizationSettings?: () => Promise<boolean>;
-      speak: (
-        text: string,
-        language: string,
-        speed: number,
-        pitch: number,
-        title: string,
-        subtitle: string,
-        coverUrl: string,
-      ) => Promise<boolean>;
-      stop: () => Promise<boolean>;
-    }
-  | undefined;
+export type VoiceRecovery = {
+  stage: string;
+  attempt: number;
+  maxRetries: number;
+};
+export type NarrationChapter = TtsMetadata & {
+  chapterId: string;
+  content: string;
+};
+type VoiceJob = {
+  id: string;
+  status: string;
+  audio_url?: string;
+  message?: string;
+};
+const player = NativeModules.CitVoice;
+let state: TtsState = 'idle';
+let rate = 0.5,
+  pitch = 1,
+  voiceId = '',
+  generation = 0,
+  preparing = false;
+let narrationController: AbortController | undefined;
+const narrationChapters = new Map<string, NarrationChapter>();
 
-async function ensureNotificationPermission() {
-  if (Platform.OS !== 'android' || Number(Platform.Version) < 33) {
-    return;
+function clearNarration() {
+  narrationController?.abort();
+  narrationController = undefined;
+  narrationChapters.clear();
+}
+
+async function waitForNetwork(milliseconds: number, signal?: AbortSignal) {
+  while (milliseconds > 0) {
+    throwIfAborted(signal);
+    const duration = Math.min(1000, milliseconds);
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () =>
+        reject(
+          Object.assign(new Error('Đã dừng tải giọng đọc.'), {
+            name: 'AbortError',
+          }),
+        );
+      signal?.addEventListener('abort', cancel, {once: true});
+      const wait = player?.waitForAudio
+        ? player.waitForAudio(duration)
+        : new Promise<void>(done => setTimeout(done, duration));
+      Promise.resolve(wait).then(
+        () => {
+          signal?.removeEventListener('abort', cancel);
+          resolve();
+        },
+        error => {
+          signal?.removeEventListener('abort', cancel);
+          reject(error);
+        },
+      );
+      if (signal?.aborted) cancel();
+    });
+    milliseconds -= duration;
   }
+  throwIfAborted(signal);
+}
+function emitRecovery(stage: string, attempt: number) {
+  DeviceEventEmitter.emit('cit-voice-recovery', {
+    stage,
+    attempt,
+    maxRetries: 5,
+  } satisfies VoiceRecovery);
+}
+function retryVoiceNetwork<T>(
+  operation: () => Promise<T>,
+  stage: string,
+  signal?: AbortSignal,
+) {
+  return retryNetwork(operation, {
+    signal,
+    wait: waitForNetwork,
+    onRetry: attempt => {
+      if (!signal?.aborted) emitRecovery(stage, attempt);
+    },
+    onSettled: () => {
+      if (!signal?.aborted) emitRecovery(stage, 0);
+    },
+  });
+}
+function checkPlaybackStatus(status: PlaybackStatus) {
+  if (status.state === 'error') {
+    narrationController?.abort();
+    state = 'idle';
+  }
+  return status;
+}
+
+async function request<T>(
+  path: string,
+  body?: object,
+  signal?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel);
+  if (signal?.aborted) {
+    controller.abort();
+  }
+  const timeout = setTimeout(cancel, 20000);
   try {
-    await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-    );
-  } catch (_err) {
-  }
-}
-
-function notificationTitle(metadata?: TtsMetadata) {
-  return metadata?.title?.trim() || 'Novel Fever đang đọc truyện';
-}
-
-function notificationSubtitle(metadata?: TtsMetadata) {
-  return metadata?.subtitle?.trim() || 'Chạm để quay lại trình đọc';
-}
-
-function notificationCoverUrl(metadata?: TtsMetadata) {
-  return metadata?.coverUrl?.trim() || '';
-}
-
-function startPlaybackService(metadata?: TtsMetadata) {
-  if (Platform.OS === 'android') {
-    ensureNotificationPermission()
-      .then(() =>
-        onlineTts?.startPlaybackService?.(
-          notificationTitle(metadata),
-          notificationSubtitle(metadata),
-          notificationCoverUrl(metadata),
-        ),
-      )
-      .catch(() => undefined);
-  }
-}
-
-function stopPlaybackService() {
-  if (Platform.OS === 'android') {
-    onlineTts?.stopPlaybackService?.().catch(() => undefined);
-  }
-}
-
-Tts.addEventListener('tts-finish', stopPlaybackService);
-Tts.addEventListener('tts-cancel', stopPlaybackService);
-Tts.addEventListener('tts-error', stopPlaybackService);
-
-async function ensureReady() {
-  if (!nativeTts.getInitStatus) {
-    return;
-  }
-  try {
-    await nativeTts.getInitStatus();
-  } catch (err) {
-    const error = err as {code?: string};
-    if (error?.code === 'no_engine') {
-      throw new Error('NO_TTS_ENGINE');
-    }
-    throw err;
-  }
-
-  if (Platform.OS === 'android') {
-    const offlineStatus = await onlineTts?.getOfflineStatus?.('vi-VN');
-    if (offlineStatus && !offlineStatus.usable) {
-      nativeTts.requestInstallData?.().catch(() => undefined);
-      throw new Error(
-        'Máy chưa có giọng đọc tiếng Việt offline dùng được. App sẽ dùng nguồn online; nếu muốn nghe offline hãy cài dữ liệu giọng Việt trong Text-to-speech.',
+    const response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: {'Content-Type': 'application/json'},
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
+    const value = await response.json().catch(() => undefined);
+    if (!value && response.ok)
+      throw new NetworkHttpError('Phản hồi giọng đọc bị gián đoạn.', 502);
+    if (!response.ok || !value.success) {
+      throw new NetworkHttpError(
+        value?.message || 'Không kết nối được dịch vụ giọng đọc CIT.',
+        response.ok ? 400 : response.status,
       );
     }
+    return value.data as T;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
   }
 }
-
-async function speakOnline(text: string, metadata?: TtsMetadata) {
-  if (Platform.OS !== 'android' || !onlineTts) {
-    nativeTts.requestInstallEngine?.();
-    throw new Error(
-      'Máy chưa có bộ đọc giọng nói. Hãy cài Speech Services by Google hoặc bật Text-to-speech trong cài đặt Android.',
-    );
+async function audio(
+  text: string,
+  metadata: TtsMetadata,
+  selectedVoice: string,
+  signal?: AbortSignal,
+) {
+  if (!metadata.chapterId) {
+    throw new Error('Không xác định được chương cần nghe.');
   }
-  startPlaybackService(metadata);
-  await onlineTts.speak(
-    text,
-    'vi',
-    Math.max(0.5, rate * 2),
-    pitch,
-    notificationTitle(metadata),
-    notificationSubtitle(metadata),
-    notificationCoverUrl(metadata),
+  let job: VoiceJob | undefined;
+  let started = 0;
+  return retryVoiceNetwork(
+    async () => {
+      if (!job) {
+        job = await request<VoiceJob>(
+          '/tts/jobs',
+          {
+            chapter_id: metadata.chapterId,
+            text,
+            voice_id: selectedVoice || undefined,
+          },
+          signal,
+        );
+        started ||= Date.now();
+      }
+      while (job.status !== 'ready') {
+        if (signal?.aborted) {
+          throw new Error('Đã dừng tạo giọng.');
+        }
+        if (job.status === 'failed') {
+          const error = new Error(
+            job.message || 'CIT không tạo được giọng đọc.',
+          );
+          if (isRetryableNetworkError(error)) job = undefined;
+          throw error;
+        }
+        if (Date.now() - started > 180000) {
+          throw new Error('Tạo giọng lâu hơn dự kiến. Vui lòng thử lại.');
+        }
+        // A native timer also resolves while Android has paused foreground JS timers.
+        if (player?.waitForAudio) {
+          await player.waitForAudio(700);
+        } else {
+          await new Promise<void>(resolve => setTimeout(resolve, 700));
+        }
+        try {
+          job = await request<VoiceJob>(
+            `/tts/jobs/${job.id}`,
+            undefined,
+            signal,
+          );
+        } catch (error) {
+          if (error instanceof NetworkHttpError && error.status === 404) {
+            job = undefined;
+            throw new NetworkHttpError(
+              'Phiên tạo giọng đã hết hạn sau khi mất kết nối.',
+              503,
+            );
+          }
+          throw error;
+        }
+      }
+      return `${API_CONFIG.baseUrl}${job.audio_url}`;
+    },
+    'generation',
+    signal,
   );
-  state = 'playing';
 }
 
 export const tts = {
+  retryChapter<T>(operation: () => Promise<T>, signal?: AbortSignal) {
+    return retryVoiceNetwork(operation, 'chapter', signal);
+  },
+  subscribeRecovery(listener: (status: VoiceRecovery) => void) {
+    return DeviceEventEmitter.addListener('cit-voice-recovery', listener);
+  },
+  getNarrationChapter(chapterId: string) {
+    return narrationChapters.get(chapterId);
+  },
+  async startNarration(
+    firstChapter: NarrationChapter,
+    loadNext: (chapterId: string) => Promise<NarrationChapter | undefined>,
+    startOffset = 0,
+  ) {
+    if (!player?.enqueueAudio) {
+      throw new Error(
+        'Cần cập nhật bản debug để dùng hàng đợi âm thanh liên tục.',
+      );
+    }
+    await this.stop();
+    clearNarration();
+    const serial = ++generation;
+    const controller = new AbortController();
+    narrationController = controller;
+    const selectedVoice = voiceId;
+    preparing = true;
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+      await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
+      );
+    }
+    if (controller.signal.aborted) return false;
+    let started = false;
+    const initial: Array<{
+      url: string;
+      chapter: NarrationChapter;
+      start: number;
+      end: number;
+    }> = [];
+    let resolveStart!: (value: boolean) => void;
+    let rejectStart!: (error: unknown) => void;
+    const ready = new Promise<boolean>((resolve, reject) => {
+      resolveStart = resolve;
+      rejectStart = reject;
+    });
+    const enqueue = async (item: (typeof initial)[number]) => {
+      if (controller.signal.aborted) return;
+      await player.enqueueAudio(
+        item.url,
+        item.chapter.chapterId,
+        item.start,
+        item.end,
+        item.chapter.title || 'Đang đọc truyện',
+        item.chapter.subtitle || 'Mặc Thư Các',
+        item.chapter.coverUrl || '',
+      );
+    };
+    const flushInitial = async () => {
+      for (const item of initial.splice(0)) await enqueue(item);
+      if (!controller.signal.aborted) {
+        started = true;
+        preparing = false;
+        state = 'playing';
+        resolveStart(true);
+      }
+    };
+    const waitUntilNearEnd = async (chapter: NarrationChapter) => {
+      const length = chapter.content.replace(/\s+/g, ' ').trim().length;
+      while (!controller.signal.aborted) {
+        const status: PlaybackStatus = await player.getStatus();
+        if (
+          status.chapterId === chapter.chapterId &&
+          ((status.segmentEnd || 0) >= length * 0.65 ||
+            status.state === 'completed')
+        )
+          return;
+        if (status.state === 'error')
+          throw new Error('Không phát được hàng đợi âm thanh.');
+        await player.waitForAudio(500);
+      }
+    };
+    void (async () => {
+      try {
+        let chapter: NarrationChapter | undefined = firstChapter;
+        let chapterNumber = 0;
+        let lastRequestAt = 0;
+        while (chapter && !controller.signal.aborted) {
+          narrationChapters.set(chapter.chapterId, chapter);
+          const segments = createSpeechSegments(chapter.content, 300).filter(
+            segment => chapterNumber > 0 || segment.end > startOffset,
+          );
+          for (const segment of segments) {
+            // Cached jobs can resolve instantly; stay below the API's 60/minute limit.
+            const delay = 1100 - (Date.now() - lastRequestAt);
+            if (delay > 0) await player.waitForAudio(delay);
+            if (controller.signal.aborted) break;
+            lastRequestAt = Date.now();
+            const url = await audio(
+              segment.text,
+              chapter,
+              selectedVoice,
+              controller.signal,
+            );
+            if (controller.signal.aborted) break;
+            const item = {url, chapter, start: segment.start, end: segment.end};
+            if (!started) {
+              initial.push(item);
+              // Start with two generated segments rather than an empty buffer.
+              if (initial.length >= 2) await flushInitial();
+            } else await enqueue(item);
+          }
+          if (controller.signal.aborted) break;
+          if (!started && initial.length) await flushInitial();
+          // Generate the whole current and following chapter; extend again when
+          // playback approaches the end of that following chapter.
+          if (chapterNumber > 0) await waitUntilNearEnd(chapter);
+          if (controller.signal.aborted) break;
+          const finishedChapterId: string = chapter.chapterId;
+          chapter = await retryVoiceNetwork(
+            () => loadNext(finishedChapterId),
+            'chapter',
+            controller.signal,
+          );
+          chapterNumber += 1;
+        }
+        if (!controller.signal.aborted) {
+          await player.finishQueue();
+          if (!started) resolveStart(false);
+        } else resolveStart(false);
+      } catch (error) {
+        if (controller.signal.aborted || serial !== generation)
+          resolveStart(false);
+        else if (!started) rejectStart(error);
+        else {
+          await player.finishQueue();
+          DeviceEventEmitter.emit('cit-voice-generation-error', error);
+        }
+      } finally {
+        if (serial === generation) preparing = false;
+      }
+    })();
+    return ready;
+  },
+  subscribeGenerationErrors(listener: (error: Error) => void) {
+    return DeviceEventEmitter.addListener(
+      'cit-voice-generation-error',
+      listener,
+    );
+  },
+  subscribe(listener: (status: PlaybackStatus) => void) {
+    return DeviceEventEmitter.addListener(
+      'cit-voice-playback',
+      (status: PlaybackStatus) => listener(checkPlaybackStatus(status)),
+    );
+  },
   get state() {
     return state;
   },
-  get source() {
-    return source;
+  get preparing() {
+    return preparing;
   },
-  setSource(next: TtsSource) {
-    source = next;
+  get voiceId() {
+    return voiceId;
   },
-  async speak(text: string, metadata?: TtsMetadata) {
-    const readableText = text.replace(/\s+/g, ' ').trim();
-    if (!readableText) {
-      throw new Error('Chương này chưa có nội dung để nghe.');
+  setVoice(id: string) {
+    voiceId = id;
+    clearNarration();
+  },
+  async getVoices() {
+    return (await request<{voices: CitVoice[]}>('/tts/voices')).voices;
+  },
+  async getStatus(): Promise<PlaybackStatus> {
+    if (preparing) {
+      return {state: 'loading', positionMs: 0, durationMs: 0};
     }
-    if (source === 'online') {
-      await speakOnline(readableText, metadata);
-      return;
+    const result: PlaybackStatus = (await player?.getStatus()) || {
+      state: 'idle',
+      positionMs: 0,
+      durationMs: 0,
+    };
+    if (
+      result.state === 'paused' ||
+      result.state === 'playing' ||
+      result.state === 'idle'
+    ) {
+      state = result.state;
     }
-
-    try {
-      await ensureReady();
-    } catch (err) {
-      if (Platform.OS === 'android') {
-        source = 'online';
-        await speakOnline(readableText, metadata);
-        return;
-      }
-      throw err;
-    }
-    await Promise.all([
-      Tts.stop().catch(() => undefined),
-      onlineTts?.stop?.().catch(() => undefined),
-    ]);
-    await Tts.setDefaultLanguage('vi-VN').catch(() => undefined);
-    await Tts.setDefaultRate(rate).catch(() => undefined);
-    await Tts.setDefaultPitch(pitch).catch(() => undefined);
-    startPlaybackService(metadata);
-    await Promise.resolve(Tts.speak(readableText.slice(0, 30000)));
-    state = 'playing';
+    return checkPlaybackStatus(result);
   },
   async pause() {
-    await Promise.all([
-      Tts.stop().catch(() => undefined),
-      onlineTts?.stop?.().catch(() => undefined),
-    ]);
-    stopPlaybackService();
+    if (preparing) {
+      await this.stop();
+      return;
+    }
+    await player?.pause();
     state = 'paused';
   },
-  async resume(text: string) {
-    await this.speak(text);
+  async resume() {
+    const resumed = await player?.resume();
+    if (resumed) {
+      state = 'playing';
+    }
+    return Boolean(resumed);
   },
   async stop() {
-    await Promise.all([
-      Tts.stop().catch(() => undefined),
-      onlineTts?.stop?.().catch(() => undefined),
-    ]);
-    stopPlaybackService();
+    ++generation;
+    clearNarration();
+    preparing = false;
+    await player?.stop();
     state = 'idle';
+    emitRecovery('all', 0);
   },
   setRate(next: number) {
     rate = next;
-    Tts.setDefaultRate(next).catch(() => undefined);
+    player?.setPlayback(rate * 2, pitch);
   },
   setPitch(next: number) {
     pitch = next;
-    Tts.setDefaultPitch(next).catch(() => undefined);
+    player?.setPlayback(rate * 2, pitch);
   },
   async isBatteryOptimizationDisabled() {
-    if (Platform.OS !== 'android') {
-      return true;
-    }
-    return onlineTts?.isIgnoringBatteryOptimizations?.() ?? false;
+    return (
+      Platform.OS !== 'android' ||
+      (await player?.isIgnoringBatteryOptimizations()) ||
+      false
+    );
   },
   async openBackgroundPlaybackSettings() {
-    if (Platform.OS !== 'android') {
-      return false;
-    }
-    return onlineTts?.openBatteryOptimizationSettings?.() ?? false;
+    return player?.openBatteryOptimizationSettings() || false;
   },
 };

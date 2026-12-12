@@ -1,4 +1,4 @@
-package com.vcong.novelfever
+package com.macthucac.LVC
 
 import android.app.Notification
 import android.app.Notification.Action
@@ -18,7 +18,7 @@ import java.net.URL
 
 class TtsPlaybackService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
-  private var currentTitle = "Novel Fever đang đọc truyện"
+  private var currentTitle = "Mặc Thư Các đang đọc truyện"
   private var currentSubtitle = "Chạm để quay lại trình đọc"
   private var currentCoverUrl = ""
   private var cachedCoverUrl = ""
@@ -30,25 +30,25 @@ class TtsPlaybackService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_PREVIOUS -> {
-        OnlineTtsModule.previousFromNotification()
+        CitVoiceModule.previousFromNotification()
         isPlaying = true
         updateNotification()
         return START_STICKY
       }
       ACTION_PLAY -> {
-        OnlineTtsModule.resumeFromNotification()
+        CitVoiceModule.resumeFromNotification()
         isPlaying = true
         updateNotification()
         return START_STICKY
       }
       ACTION_PAUSE -> {
-        OnlineTtsModule.pauseFromNotification()
+        CitVoiceModule.pauseFromNotification()
         isPlaying = false
         updateNotification()
         return START_STICKY
       }
       ACTION_STOP -> {
-        OnlineTtsModule.stopPlaybackFromNotification()
+        CitVoiceModule.stopPlaybackFromNotification()
         stopPlaybackService()
         return START_NOT_STICKY
       }
@@ -145,7 +145,7 @@ class TtsPlaybackService : Service() {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, CHANNEL_ID)
         .setSmallIcon(applicationInfo.icon)
-        .setSubText("Novel Fever")
+        .setSubText("Mặc Thư Các")
         .setContentTitle(currentTitle)
         .setContentText(currentSubtitle)
         .setContentIntent(pendingIntent)
@@ -164,7 +164,7 @@ class TtsPlaybackService : Service() {
       @Suppress("DEPRECATION")
       Notification.Builder(this)
         .setSmallIcon(applicationInfo.icon)
-        .setSubText("Novel Fever")
+        .setSubText("Mặc Thư Các")
         .setContentTitle(currentTitle)
         .setContentText(currentSubtitle)
         .setContentIntent(pendingIntent)
@@ -261,10 +261,10 @@ class TtsPlaybackService : Service() {
   }
 
   companion object {
-    const val ACTION_PREVIOUS = "com.vcong.novelfever.TTS_PREVIOUS"
-    const val ACTION_PLAY = "com.vcong.novelfever.TTS_PLAY"
-    const val ACTION_PAUSE = "com.vcong.novelfever.TTS_PAUSE"
-    const val ACTION_STOP = "com.vcong.novelfever.TTS_STOP"
+    const val ACTION_PREVIOUS = "com.macthucac.LVC.TTS_PREVIOUS"
+    const val ACTION_PLAY = "com.macthucac.LVC.TTS_PLAY"
+    const val ACTION_PAUSE = "com.macthucac.LVC.TTS_PAUSE"
+    const val ACTION_STOP = "com.macthucac.LVC.TTS_STOP"
     const val EXTRA_TITLE = "extra_title"
     const val EXTRA_SUBTITLE = "extra_subtitle"
     const val EXTRA_COVER_URL = "extra_cover_url"

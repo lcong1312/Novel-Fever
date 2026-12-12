@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  AppState,
+  Modal,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -9,7 +11,8 @@ import {
   TextStyle,
   View,
 } from 'react-native';
-import {getBook, getChapter, getChapters, syncReading} from '../services/api';
+import {getBook, getChapter, getChapters} from '../services/api';
+import {saveReadingProgress} from '../services/readingSync';
 import {
   chapterDownloadLimitPerDay,
   getChapterDownloadQuota,
@@ -34,14 +37,12 @@ import {
   getOfflineChapters,
   getProgress,
   getSettings,
-  markLibrarySyncPending,
   saveBook,
   saveChapter,
   saveChapters,
-  saveProgress,
   saveSettings,
 } from '../services/storage';
-import {tts, type TtsState} from '../services/tts';
+import {tts} from '../services/tts';
 import type {
   Book,
   Chapter,
@@ -57,6 +58,7 @@ import {
   SheetTool,
 } from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
 
 type ReaderCache = {
   chapter?: Chapter;
@@ -81,6 +83,7 @@ export function ReaderScreen({
   backScreen?: Screen;
   startScrollPercent?: number;
 }) {
+  const {goBack, replace} = useNavigation();
   const cacheKey = `screen:reader:${bookId}:${chapterId}`;
   const cached = getAnyScreenCache<ReaderCache>(cacheKey);
   const [chapter, setChapter] = useState<Chapter | undefined>(cached?.chapter);
@@ -91,7 +94,6 @@ export function ReaderScreen({
   const [panelOpen, setPanelOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'info' | 'settings'>('info');
   const [sliderWidth, setSliderWidth] = useState(0);
-  const [ttsState, setTtsState] = useState<TtsState>('idle');
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [downloadFrom, setDownloadFrom] = useState('1');
   const [downloadTo, setDownloadTo] = useState('1');
@@ -136,14 +138,24 @@ export function ReaderScreen({
     }
     const progress = latestProgressRef.current;
     if (progress) {
-      saveProgress(progress).catch(err =>
+      saveReadingProgress(progress).catch(err =>
         console.error('Error saving reading progress:', err),
       );
     }
   }, []);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') {
+        flushProgressSave();
+      }
+    });
+    return () => subscription.remove();
+  }, [flushProgressSave]);
+
+  useEffect(() => {
     let alive = true;
+    latestProgressRef.current = undefined;
     isNavigatingRef.current = false;
     const cachedValueForChapter = getAnyScreenCache<ReaderCache>(cacheKey);
     setChapter(cachedValueForChapter?.chapter);
@@ -160,7 +172,6 @@ export function ReaderScreen({
       chapterValue,
       chapterList,
       settingsValue,
-      token,
       bookValue,
       persistChapter,
     }: {
@@ -180,29 +191,34 @@ export function ReaderScreen({
         sortedChapters.findIndex(item => item.id === chapterId) + 1 ||
         1;
       const previousProgress = await getProgress(bookId);
+      if (!alive) return;
       const scrollOffset =
         previousProgress?.chapterId === chapterId
           ? previousProgress.scrollOffset
-          : cachedValueForChapter?.scrollOffset || cached?.scrollOffset || 0;
+          : cachedValueForChapter?.scrollOffset || 0;
       const scrollPercent =
         startScrollPercent ??
         (previousProgress?.chapterId === chapterId
           ? previousProgress.scrollPercent
-          : cachedValueForChapter?.scrollPercent || cached?.scrollPercent);
+          : cachedValueForChapter?.scrollPercent);
 
       if (bookValue) {
-        await saveBook(bookValue);
+        void saveBook(bookValue).catch(err =>
+          console.error('Error saving book:', err),
+        );
       }
       if (sortedChapters.length > 0) {
-        await saveChapters(sortedChapters);
+        void saveChapters(sortedChapters).catch(err =>
+          console.error('Error saving chapter list:', err),
+        );
       }
       if (persistChapter) {
-        await saveChapter({
+        void saveChapter({
           ...chapterValue,
           downloadedAt: chapterValue.downloadedAt || new Date().toISOString(),
-        });
+        }).catch(err => console.error('Error saving chapter:', err));
       }
-      await saveProgress({
+      void saveReadingProgress({
         bookId,
         chapterId,
         chapterIndex,
@@ -210,23 +226,7 @@ export function ReaderScreen({
         scrollOffset,
         scrollPercent,
         updatedAt: new Date().toISOString(),
-      });
-
-      if (token) {
-        syncReading({
-          bookId,
-          chapterId,
-          scrollOffset,
-          scrollPercent,
-          token,
-        }).catch(err => {
-          console.error('Error syncing reading progress:', err);
-          markLibrarySyncPending();
-          return undefined;
-        });
-      } else {
-        markLibrarySyncPending();
-      }
+      }).catch(err => console.error('Error saving progress:', err));
 
       setReaderSettings(settingsValue);
       setChapters(sortedChapters);
@@ -419,7 +419,7 @@ export function ReaderScreen({
         progressSaveTimerRef.current = undefined;
         const latest = latestProgressRef.current;
         if (latest) {
-          saveProgress(latest).catch(err =>
+          saveReadingProgress(latest).catch(err =>
             console.error('Error saving reading progress:', err),
           );
         }
@@ -457,52 +457,6 @@ export function ReaderScreen({
     [loading],
   );
 
-  const openNextChapterIfAtBottom = useCallback(
-    ({
-      contentOffset,
-      contentSize,
-      layoutMeasurement,
-    }: {
-      contentOffset: {y: number};
-      contentSize: {height: number};
-      layoutMeasurement: {height: number};
-    }) => {
-      const paddingToBottom = 36;
-      const isScrollable = contentSize.height > layoutMeasurement.height + 4;
-      const isAtBottom =
-        layoutMeasurement.height + contentOffset.y >=
-        contentSize.height - paddingToBottom;
-
-      if (
-        isScrollable &&
-        isAtBottom &&
-        !loading &&
-        !isNavigatingRef.current
-      ) {
-        const nextChapter = chapters[currentIndex + 1];
-        if (nextChapter) {
-          isNavigatingRef.current = true;
-          flushProgressSave();
-          setScreen({
-            name: 'reader',
-            bookId,
-            chapterId: nextChapter.id,
-            backScreen,
-          });
-        }
-      }
-    },
-    [
-      backScreen,
-      bookId,
-      chapters,
-      currentIndex,
-      flushProgressSave,
-      loading,
-      setScreen,
-    ],
-  );
-
   function currentTextOffset() {
     const progress = latestProgressRef.current;
     return textOffsetFromPercent(content, progress?.scrollPercent);
@@ -515,7 +469,7 @@ export function ReaderScreen({
     isNavigatingRef.current = true;
     flushProgressSave();
     setPanelOpen(false);
-    setScreen({
+    replace({
       name: 'reader',
       bookId,
       chapterId: nextChapter.id,
@@ -532,6 +486,7 @@ export function ReaderScreen({
       chapterId,
       startPlaying: autoplay,
       startTextOffset: currentTextOffset(),
+      backScreen: readerBackScreen,
     });
   }
 
@@ -615,7 +570,11 @@ export function ReaderScreen({
             item.title || `Chương ${item.index}`
           }`,
         );
-        const fullChapter = await getChapter(bookId, item.id, token || undefined);
+        const fullChapter = await getChapter(
+          bookId,
+          item.id,
+          token || undefined,
+        );
         await saveChapter({
           ...item,
           ...fullChapter,
@@ -654,38 +613,24 @@ export function ReaderScreen({
     }
   }
 
-  const toggleTts = useCallback(async () => {
-    try {
-      if (ttsState === 'playing') {
-        await tts.stop();
-        setTtsState('idle');
-        return;
-      }
-      tts.setRate(settings.ttsRate);
-      tts.setPitch(settings.ttsPitch);
-      await tts.speak(content, {
-        title: chapter?.title || 'Đang đọc truyện',
-        subtitle: 'Novel Fever',
-      });
-      setTtsState('playing');
-    } catch (err) {
-      console.error('Error toggling TTS:', err);
-      setTtsState('idle');
-    }
-  }, [content, settings.ttsPitch, settings.ttsRate, ttsState]);
-
   useEffect(() => {
-    if (startTts && chapter?.content && ttsState !== 'playing') {
-      toggleTts();
+    if (startTts && chapter?.content) {
+      openTtsFromReader(true);
     }
-  }, [chapter?.content, startTts, toggleTts, ttsState]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chapter?.content, startTts]);
 
   return (
     <SafeAreaView style={[styles.readerSafe, {backgroundColor: palette.bg}]}>
       <View style={styles.readerTopBar}>
         <Pressable
           style={styles.readerBackBtn}
-          onPress={() => setScreen(backScreen || {name: 'detail', bookId})}>
+          accessibilityRole="button"
+          accessibilityLabel="Quay lại"
+          onPress={() => {
+            flushProgressSave();
+            goBack(backScreen || {name: 'detail', bookId});
+          }}>
           <View style={styles.vectorArrow}>
             <View
               style={[styles.vectorArrowHead, {borderColor: palette.text}]}
@@ -701,7 +646,7 @@ export function ReaderScreen({
           </Text>
         </Pressable>
         <Pressable onPress={() => setPanelOpen(true)}>
-          <Text style={[styles.readerGear, {color: palette.text}]}>⚙</Text>
+          <AppIcon name="settings" color={palette.text} />
         </Pressable>
       </View>
       {loading ? (
@@ -749,18 +694,7 @@ export function ReaderScreen({
               contentHeight: contentSize.height,
               viewportHeight: layoutMeasurement.height,
             });
-            openNextChapterIfAtBottom({
-              contentOffset,
-              contentSize,
-              layoutMeasurement,
-            });
-          }}
-          onScrollEndDrag={event =>
-            openNextChapterIfAtBottom(event.nativeEvent)
-          }
-          onMomentumScrollEnd={event =>
-            openNextChapterIfAtBottom(event.nativeEvent)
-          }>
+          }}>
           <Pressable onPress={() => setPanelOpen(true)} onLongPress={() => {}}>
             <Text style={[styles.readerHeading, {color: palette.text}]}>
               {chapter?.title || 'Đang mở chương'}
@@ -773,456 +707,525 @@ export function ReaderScreen({
               </Text>
             ))}
           </Pressable>
+          <View style={styles.readerChapterNavigation}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{disabled: !chapters[currentIndex - 1]}}
+              disabled={!chapters[currentIndex - 1]}
+              style={[
+                styles.readerChapterButton,
+                {borderColor: palette.text},
+                !chapters[currentIndex - 1] &&
+                  styles.readerChapterButtonDisabled,
+              ]}
+              onPress={() => openReaderChapter(chapters[currentIndex - 1])}>
+              <AppIcon name="prev" size={20} color={palette.text} />
+              <Text
+                style={[styles.readerChapterButtonText, {color: palette.text}]}>
+                Chương Trước
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{disabled: !chapters[currentIndex + 1]}}
+              disabled={!chapters[currentIndex + 1]}
+              style={[
+                styles.readerChapterButton,
+                {borderColor: palette.text},
+                !chapters[currentIndex + 1] &&
+                  styles.readerChapterButtonDisabled,
+              ]}
+              onPress={() => openReaderChapter(chapters[currentIndex + 1])}>
+              <Text
+                style={[styles.readerChapterButtonText, {color: palette.text}]}>
+                Chương Tiếp
+              </Text>
+              <AppIcon name="next" size={20} color={palette.text} />
+            </Pressable>
+          </View>
         </ScrollView>
       )}
       {panelOpen ? (
-        <View style={styles.readerDim}>
-          <Pressable
-            style={styles.dimTouch}
-            onPress={() => setPanelOpen(false)}
-          />
-          <View style={styles.readerSheet}>
-            <View style={styles.sheetTabs}>
-              <Pressable onPress={() => setActiveTab('info')}>
-                <Text
-                  style={[
-                    styles.sheetTab,
-                    activeTab === 'info' && styles.sheetTabActive,
-                  ]}>
-                  Thông tin
-                </Text>
-              </Pressable>
-              <Pressable onPress={() => setActiveTab('settings')}>
-                <Text
-                  style={[
-                    styles.sheetTab,
-                    activeTab === 'settings' && styles.sheetTabActive,
-                  ]}>
-                  Cài đặt
-                </Text>
-              </Pressable>
-              <View style={{flex: 1}} />
-              <Pressable onPress={() => setPanelOpen(false)}>
-                <Text style={styles.collapseIcon}>✕</Text>
-              </Pressable>
-            </View>
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={{paddingBottom: 28}}>
-              {activeTab === 'info' ? (
-                <>
-                  <View style={styles.progressBox}>
-                    <Text style={styles.progressText}>
-                      {currentIndex + 1} / {chapters.length || 1}
-                    </Text>
-                    <View style={styles.readerProgressTrack}>
-                      <View
-                        style={[
-                          styles.readerProgressActive,
-                          {
-                            width: `${
-                              chapters.length
-                                ? ((currentIndex + 1) / chapters.length) * 100
-                                : 0
-                            }%`,
-                          },
-                        ]}
-                      />
-                      <View
-                        style={[
-                          styles.readerProgressFill,
-                          {
-                            left: `${
-                              chapters.length
-                                ? ((currentIndex + 1) / chapters.length) * 100
-                                : 0
-                            }%`,
-                            marginLeft: -7,
-                          },
-                        ]}
-                      />
+        <Modal
+          transparent
+          visible
+          animationType="fade"
+          onRequestClose={() => setPanelOpen(false)}>
+          <View style={styles.readerDim}>
+            <Pressable
+              style={styles.dimTouch}
+              onPress={() => setPanelOpen(false)}
+            />
+            <View style={styles.readerSheet}>
+              <View style={styles.sheetTabs}>
+                <Pressable onPress={() => setActiveTab('info')}>
+                  <Text
+                    style={[
+                      styles.sheetTab,
+                      activeTab === 'info' && styles.sheetTabActive,
+                    ]}>
+                    Thông tin
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => setActiveTab('settings')}>
+                  <Text
+                    style={[
+                      styles.sheetTab,
+                      activeTab === 'settings' && styles.sheetTabActive,
+                    ]}>
+                    Cài đặt
+                  </Text>
+                </Pressable>
+                <View style={{flex: 1}} />
+                <Pressable onPress={() => setPanelOpen(false)}>
+                  <AppIcon name="close" color="#64748b" />
+                </Pressable>
+              </View>
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={{paddingBottom: 28}}>
+                {activeTab === 'info' ? (
+                  <>
+                    <View style={styles.progressBox}>
+                      <Text style={styles.progressText}>
+                        {currentIndex + 1} / {chapters.length || 1}
+                      </Text>
+                      <View style={styles.readerProgressTrack}>
+                        <View
+                          style={[
+                            styles.readerProgressActive,
+                            {
+                              width: `${
+                                chapters.length
+                                  ? ((currentIndex + 1) / chapters.length) * 100
+                                  : 0
+                              }%`,
+                            },
+                          ]}
+                        />
+                        <View
+                          style={[
+                            styles.readerProgressFill,
+                            {
+                              left: `${
+                                chapters.length
+                                  ? ((currentIndex + 1) / chapters.length) * 100
+                                  : 0
+                              }%`,
+                              marginLeft: -7,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <View style={styles.readerTools}>
+                        <SheetTool
+                          label="D.S Chương"
+                          icon="chapters"
+                          onPress={() => {
+                            flushProgressSave();
+                            setPanelOpen(false);
+                            setScreen({
+                              name: 'contents',
+                              bookId,
+                              backScreen: readerBackScreen,
+                            });
+                          }}
+                        />
+                        <SheetTool
+                          label="Nghe"
+                          icon="listen"
+                          onPress={() => openTtsFromReader()}
+                        />
+                      </View>
                     </View>
                     <View style={styles.readerTools}>
                       <SheetTool
-                        label="D.S Chương"
-                        icon="chapters"
+                        label="Chương trước"
+                        icon="prev"
                         onPress={() =>
-                          setScreen({
-                            name: 'contents',
-                            bookId,
-                            backScreen: readerBackScreen,
-                          })
+                          openReaderChapter(chapters[currentIndex - 1])
                         }
                       />
                       <SheetTool
-                        label="Nghe"
+                        label="Nghe tiếp"
                         icon="listen"
-                        onPress={() => openTtsFromReader()}
+                        onPress={() => openTtsFromReader(true)}
                       />
-                    </View>
-                  </View>
-                  <View style={styles.readerTools}>
-                    <SheetTool
-                      label="Chương trước"
-                      icon="chapters"
-                      onPress={() => openReaderChapter(chapters[currentIndex - 1])}
-                    />
-                    <SheetTool
-                      label="Nghe tiếp"
-                      icon="listen"
-                      onPress={() => openTtsFromReader(true)}
-                    />
-                    <SheetTool
-                      label="Chương sau"
-                      icon="chapters"
-                      onPress={() => openReaderChapter(chapters[currentIndex + 1])}
-                    />
-                  </View>
-                  {[
-                    ['download', 'Tải truyện'],
-                    ['comment', 'Bình luận (889)'],
-                    ['info', 'Thông tin truyện'],
-                  ].map(([icon, label]) => (
-                    <Pressable
-                      key={label}
-                      style={styles.sheetRow}
-                      onPress={() => {
-                        if (icon === 'download') {
-                          openDownloadDialog();
-                        } else if (icon === 'comment') {
-                          setScreen({name: 'comments', bookId, chapterId});
-                        } else if (icon === 'info') {
-                          setScreen(backScreen || {name: 'detail', bookId});
-                        }
-                      }}>
-                      <AppIcon
-                        name={icon as Parameters<typeof AppIcon>[0]['name']}
-                        size={24}
-                      />
-                      <Text style={styles.sheetRowText}>{label}</Text>
-                    </Pressable>
-                  ))}
-                </>
-              ) : (
-                <View style={{paddingTop: 8}}>
-                  <Text style={styles.settingLabel}>Cỡ chữ</Text>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      marginVertical: 12,
-                      paddingHorizontal: 4,
-                    }}>
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        fontWeight: '500',
-                        color: '#64748b',
-                      }}>
-                      A
-                    </Text>
-                    <View
-                      onLayout={e => setSliderWidth(e.nativeEvent.layout.width)}
-                      onStartShouldSetResponder={() => true}
-                      onMoveShouldSetResponder={() => true}
-                      onResponderGrant={handleSliderTouch}
-                      onResponderMove={handleSliderTouch}
-                      style={{
-                        flex: 1,
-                        height: 32,
-                        justifyContent: 'center',
-                        marginHorizontal: 16,
-                        position: 'relative',
-                      }}>
-                      {/* track background */}
-                      <View
-                        style={{
-                          height: 6,
-                          backgroundColor: '#e2e8f0',
-                          borderRadius: 3,
-                        }}
-                      />
-                      {/* track active */}
-                      <View
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          height: 6,
-                          backgroundColor: '#1b6f96',
-                          borderRadius: 3,
-                          width: `${((settings.fontSize - 14) / 16) * 100}%`,
-                        }}
-                      />
-                      {/* handle */}
-                      <View
-                        style={{
-                          position: 'absolute',
-                          left: `${((settings.fontSize - 14) / 16) * 100}%`,
-                          marginLeft: -8,
-                          width: 16,
-                          height: 16,
-                          borderRadius: 8,
-                          backgroundColor: '#1b6f96',
-                          borderWidth: 3,
-                          borderColor: '#ffffff',
-                          shadowColor: '#000',
-                          shadowOffset: {width: 0, height: 1},
-                          shadowOpacity: 0.25,
-                          shadowRadius: 2,
-                          elevation: 3,
-                        }}
-                      />
-                    </View>
-                    <Text
-                      style={{
-                        fontSize: 20,
-                        fontWeight: '500',
-                        color: '#64748b',
-                      }}>
-                      A
-                    </Text>
-                    <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: 'bold',
-                        color: '#1b6f96',
-                        marginLeft: 10,
-                        width: 20,
-                      }}>
-                      {settings.fontSize}
-                    </Text>
-                  </View>
-
-                  <Text style={styles.settingLabel}>
-                    Giãn dòng {settings.lineHeight.toFixed(2)}
-                  </Text>
-                  <View style={styles.ttsAdjustRow}>
-                    <Pressable
-                      style={styles.ttsAdjustButton}
-                      onPress={() =>
-                        updateSettings({
-                          ...settings,
-                          lineHeight: Math.max(
-                            1.4,
-                            Number((settings.lineHeight - 0.05).toFixed(2)),
-                          ),
-                        })
-                      }>
-                      <Text style={styles.ttsAdjustText}>−</Text>
-                    </Pressable>
-                    <View style={styles.ttsAdjustTrack}>
-                      <View
-                        style={[
-                          styles.ttsAdjustFill,
-                          {width: `${((settings.lineHeight - 1.4) / 0.8) * 100}%`},
-                        ]}
-                      />
-                    </View>
-                    <Pressable
-                      style={styles.ttsAdjustButton}
-                      onPress={() =>
-                        updateSettings({
-                          ...settings,
-                          lineHeight: Math.min(
-                            2.2,
-                            Number((settings.lineHeight + 0.05).toFixed(2)),
-                          ),
-                        })
-                      }>
-                      <Text style={styles.ttsAdjustText}>＋</Text>
-                    </Pressable>
-                  </View>
-
-                  <Text style={styles.settingLabel}>Chế độ đọc</Text>
-                  <View style={styles.optionWrap}>
-                    {(['scrolling', 'paging'] as const).map(readingMode => (
-                      <Pressable
-                        key={readingMode}
-                        style={[
-                          styles.optionPill,
-                          settings.readingMode === readingMode &&
-                            styles.optionActive,
-                        ]}
+                      <SheetTool
+                        label="Chương sau"
+                        icon="next"
                         onPress={() =>
-                          updateSettings({...settings, readingMode})
-                        }>
-                        <Text style={styles.optionText}>
-                          {readingMode === 'scrolling'
-                            ? 'Cuộn dọc'
-                            : 'Phân trang'}
-                        </Text>
+                          openReaderChapter(chapters[currentIndex + 1])
+                        }
+                      />
+                    </View>
+                    {[
+                      ['download', 'Tải truyện'],
+                      ['comment', 'Bình luận'],
+                      ['info', 'Thông tin truyện'],
+                    ].map(([icon, label]) => (
+                      <Pressable
+                        key={label}
+                        style={styles.sheetRow}
+                        onPress={() => {
+                          if (icon === 'download') {
+                            openDownloadDialog();
+                          } else if (icon === 'comment') {
+                            setPanelOpen(false);
+                            setScreen({name: 'comments', bookId, chapterId});
+                          } else if (icon === 'info') {
+                            setPanelOpen(false);
+                            setScreen({
+                              name: 'detail',
+                              bookId,
+                              backScreen: readerBackScreen,
+                              initialChapterId: chapterId,
+                            });
+                          }
+                        }}>
+                        <AppIcon
+                          name={icon as Parameters<typeof AppIcon>[0]['name']}
+                          size={24}
+                        />
+                        <Text style={styles.sheetRowText}>{label}</Text>
                       </Pressable>
                     ))}
-                  </View>
-
-                  <Text style={styles.settingLabel}>Màu nền</Text>
-                  <View
-                    style={{
-                      flexDirection: 'row',
-                      gap: 14,
-                      marginVertical: 8,
-                      paddingHorizontal: 4,
-                    }}>
-                    {(
-                      ['light', 'cream', 'green', 'brown', 'dark'] as const
-                    ).map(t => {
-                      const pal = readerPalette(t);
-                      const isSelected = settings.theme === t;
-                      return (
-                        <Pressable
-                          key={t}
-                          onPress={() =>
-                            updateSettings({...settings, theme: t})
-                          }
+                  </>
+                ) : (
+                  <View style={{paddingTop: 8}}>
+                    <Text style={styles.settingLabel}>Cỡ chữ</Text>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        marginVertical: 12,
+                        paddingHorizontal: 4,
+                      }}>
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: '500',
+                          color: '#64748b',
+                        }}>
+                        A
+                      </Text>
+                      <View
+                        onLayout={e =>
+                          setSliderWidth(e.nativeEvent.layout.width)
+                        }
+                        onStartShouldSetResponder={() => true}
+                        onMoveShouldSetResponder={() => true}
+                        onResponderGrant={handleSliderTouch}
+                        onResponderMove={handleSliderTouch}
+                        style={{
+                          flex: 1,
+                          height: 32,
+                          justifyContent: 'center',
+                          marginHorizontal: 16,
+                          position: 'relative',
+                        }}>
+                        {/* track background */}
+                        <View
                           style={{
-                            width: 36,
-                            height: 36,
-                            borderRadius: 18,
-                            backgroundColor: pal.bg,
-                            borderWidth: isSelected ? 2.5 : 1,
-                            borderColor: isSelected ? '#1b6f96' : '#cbd5e1',
-                            justifyContent: 'center',
-                            alignItems: 'center',
+                            height: 6,
+                            backgroundColor: '#e2e8f0',
+                            borderRadius: 3,
+                          }}
+                        />
+                        {/* track active */}
+                        <View
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            height: 6,
+                            backgroundColor: '#1b6f96',
+                            borderRadius: 3,
+                            width: `${((settings.fontSize - 14) / 16) * 100}%`,
+                          }}
+                        />
+                        {/* handle */}
+                        <View
+                          style={{
+                            position: 'absolute',
+                            left: `${((settings.fontSize - 14) / 16) * 100}%`,
+                            marginLeft: -8,
+                            width: 16,
+                            height: 16,
+                            borderRadius: 8,
+                            backgroundColor: '#1b6f96',
+                            borderWidth: 3,
+                            borderColor: '#ffffff',
                             shadowColor: '#000',
                             shadowOffset: {width: 0, height: 1},
-                            shadowOpacity: 0.1,
-                            shadowRadius: 1.5,
-                            elevation: 1,
-                          }}>
-                          {isSelected && (
-                            <Text
-                              style={{
-                                color: pal.text,
-                                fontSize: 13,
-                                fontWeight: 'bold',
-                              }}>
-                              ✓
-                            </Text>
-                          )}
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                            shadowOpacity: 0.25,
+                            shadowRadius: 2,
+                            elevation: 3,
+                          }}
+                        />
+                      </View>
+                      <Text
+                        style={{
+                          fontSize: 20,
+                          fontWeight: '500',
+                          color: '#64748b',
+                        }}>
+                        A
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 'bold',
+                          color: '#1b6f96',
+                          marginLeft: 10,
+                          width: 20,
+                        }}>
+                        {settings.fontSize}
+                      </Text>
+                    </View>
 
-                  <Text style={styles.settingLabel}>Font chữ</Text>
-                  <View style={{marginTop: 8}}>
-                    {READER_FONTS.map(font => {
-                      const isSelected = settings.fontFamily === font;
-                      return (
+                    <Text style={styles.settingLabel}>
+                      Giãn dòng {settings.lineHeight.toFixed(2)}
+                    </Text>
+                    <View style={styles.ttsAdjustRow}>
+                      <Pressable
+                        style={styles.ttsAdjustButton}
+                        onPress={() =>
+                          updateSettings({
+                            ...settings,
+                            lineHeight: Math.max(
+                              1.4,
+                              Number((settings.lineHeight - 0.05).toFixed(2)),
+                            ),
+                          })
+                        }>
+                        <AppIcon name="minus" size={20} color="#1e293b" />
+                      </Pressable>
+                      <View style={styles.ttsAdjustTrack}>
+                        <View
+                          style={[
+                            styles.ttsAdjustFill,
+                            {
+                              width: `${
+                                ((settings.lineHeight - 1.4) / 0.8) * 100
+                              }%`,
+                            },
+                          ]}
+                        />
+                      </View>
+                      <Pressable
+                        style={styles.ttsAdjustButton}
+                        onPress={() =>
+                          updateSettings({
+                            ...settings,
+                            lineHeight: Math.min(
+                              2.2,
+                              Number((settings.lineHeight + 0.05).toFixed(2)),
+                            ),
+                          })
+                        }>
+                        <AppIcon name="plus" size={20} color="#1e293b" />
+                      </Pressable>
+                    </View>
+
+                    <Text style={styles.settingLabel}>Chế độ đọc</Text>
+                    <View style={styles.optionWrap}>
+                      {(['scrolling', 'paging'] as const).map(readingMode => (
                         <Pressable
-                          key={font}
+                          key={readingMode}
+                          style={[
+                            styles.optionPill,
+                            settings.readingMode === readingMode &&
+                              styles.optionActive,
+                          ]}
                           onPress={() =>
-                            updateSettings({...settings, fontFamily: font})
-                          }
-                          style={{
-                            height: 48,
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            borderBottomWidth: 1,
-                            borderBottomColor: '#f1f5f9',
-                            paddingHorizontal: 8,
-                            backgroundColor: isSelected
-                              ? '#f8fafc'
-                              : 'transparent',
-                            borderRadius: 8,
-                            marginVertical: 1,
-                          }}>
-                          <Text
-                            style={{
-                              fontSize: 14,
-                              fontWeight: isSelected ? '700' : '500',
-                              color: isSelected ? '#1b6f96' : '#334155',
-                              fontFamily: readerFontFamily(font) || undefined,
-                            }}>
-                            {font}
+                            updateSettings({...settings, readingMode})
+                          }>
+                          <Text style={styles.optionText}>
+                            {readingMode === 'scrolling'
+                              ? 'Cuộn dọc'
+                              : 'Phân trang'}
                           </Text>
-                          {isSelected && (
+                        </Pressable>
+                      ))}
+                    </View>
+
+                    <Text style={styles.settingLabel}>Màu nền</Text>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        gap: 14,
+                        marginVertical: 8,
+                        paddingHorizontal: 4,
+                      }}>
+                      {(
+                        ['light', 'cream', 'green', 'brown', 'dark'] as const
+                      ).map(t => {
+                        const pal = readerPalette(t);
+                        const isSelected = settings.theme === t;
+                        return (
+                          <Pressable
+                            key={t}
+                            onPress={() =>
+                              updateSettings({...settings, theme: t})
+                            }
+                            style={{
+                              width: 36,
+                              height: 36,
+                              borderRadius: 18,
+                              backgroundColor: pal.bg,
+                              borderWidth: isSelected ? 2.5 : 1,
+                              borderColor: isSelected ? '#1b6f96' : '#cbd5e1',
+                              justifyContent: 'center',
+                              alignItems: 'center',
+                              shadowColor: '#000',
+                              shadowOffset: {width: 0, height: 1},
+                              shadowOpacity: 0.1,
+                              shadowRadius: 1.5,
+                              elevation: 1,
+                            }}>
+                            {isSelected && (
+                              <Text
+                                style={{
+                                  color: pal.text,
+                                  fontSize: 13,
+                                  fontWeight: 'bold',
+                                }}>
+                                ✓
+                              </Text>
+                            )}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+
+                    <Text style={styles.settingLabel}>Font chữ</Text>
+                    <View style={{marginTop: 8}}>
+                      {READER_FONTS.map(font => {
+                        const isSelected = settings.fontFamily === font;
+                        return (
+                          <Pressable
+                            key={font}
+                            onPress={() =>
+                              updateSettings({...settings, fontFamily: font})
+                            }
+                            style={{
+                              height: 48,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              borderBottomWidth: 1,
+                              borderBottomColor: '#f1f5f9',
+                              paddingHorizontal: 8,
+                              backgroundColor: isSelected
+                                ? '#f8fafc'
+                                : 'transparent',
+                              borderRadius: 8,
+                              marginVertical: 1,
+                            }}>
                             <Text
                               style={{
-                                color: '#1b6f96',
-                                fontSize: 16,
-                                fontWeight: 'bold',
+                                fontSize: 14,
+                                fontWeight: isSelected ? '700' : '500',
+                                color: isSelected ? '#1b6f96' : '#334155',
+                                fontFamily: readerFontFamily(font) || undefined,
                               }}>
-                              ✓
+                              {font}
                             </Text>
-                          )}
-                        </Pressable>
-                      );
-                    })}
+                            {isSelected && (
+                              <Text
+                                style={{
+                                  color: '#1b6f96',
+                                  fontSize: 16,
+                                  fontWeight: 'bold',
+                                }}>
+                                ✓
+                              </Text>
+                            )}
+                          </Pressable>
+                        );
+                      })}
+                    </View>
                   </View>
-                </View>
-              )}
-            </ScrollView>
+                )}
+              </ScrollView>
+            </View>
           </View>
-        </View>
+        </Modal>
       ) : null}
       {downloadOpen ? (
-        <View style={styles.readerDownloadOverlay}>
-          <Pressable
-            style={styles.readerDownloadDim}
-            onPress={() => {
-              if (!downloadBusy) {
-                setDownloadOpen(false);
-              }
-            }}
-          />
-          <View style={styles.readerDownloadDialog}>
-            <Text style={styles.readerDownloadTitle}>Tải truyện offline</Text>
-            <Text style={styles.readerDownloadHint}>
-              Mỗi ngày tải tối đa {chapterDownloadLimitPerDay} chương. Nếu vượt
-              giới hạn, app sẽ báo chương cần tải tiếp vào ngày mai.
-            </Text>
-            <View style={styles.readerDownloadInputs}>
-              <View style={styles.readerDownloadInputBlock}>
-                <Text style={styles.readerDownloadLabel}>Từ chương</Text>
-                <TextInput
-                  style={styles.readerDownloadInput}
-                  keyboardType="number-pad"
-                  value={downloadFrom}
-                  editable={!downloadBusy}
-                  onChangeText={value =>
-                    setDownloadFrom(value.replace(/[^0-9]/g, '').slice(0, 5))
-                  }
-                />
+        <Modal
+          transparent
+          visible
+          animationType="fade"
+          onRequestClose={() => setDownloadOpen(false)}>
+          <View style={styles.readerDownloadOverlay}>
+            <Pressable
+              style={styles.readerDownloadDim}
+              onPress={() => {
+                if (!downloadBusy) {
+                  setDownloadOpen(false);
+                }
+              }}
+            />
+            <View style={styles.readerDownloadDialog}>
+              <Text style={styles.readerDownloadTitle}>Tải truyện offline</Text>
+              <Text style={styles.readerDownloadHint}>
+                Mỗi ngày tải tối đa {chapterDownloadLimitPerDay} chương. Nếu
+                vượt giới hạn, app sẽ báo chương cần tải tiếp vào ngày mai.
+              </Text>
+              <View style={styles.readerDownloadInputs}>
+                <View style={styles.readerDownloadInputBlock}>
+                  <Text style={styles.readerDownloadLabel}>Từ chương</Text>
+                  <TextInput
+                    style={styles.readerDownloadInput}
+                    keyboardType="number-pad"
+                    value={downloadFrom}
+                    editable={!downloadBusy}
+                    onChangeText={value =>
+                      setDownloadFrom(value.replace(/[^0-9]/g, '').slice(0, 5))
+                    }
+                  />
+                </View>
+                <View style={styles.readerDownloadInputBlock}>
+                  <Text style={styles.readerDownloadLabel}>Đến chương</Text>
+                  <TextInput
+                    style={styles.readerDownloadInput}
+                    keyboardType="number-pad"
+                    value={downloadTo}
+                    editable={!downloadBusy}
+                    onChangeText={value =>
+                      setDownloadTo(value.replace(/[^0-9]/g, '').slice(0, 5))
+                    }
+                  />
+                </View>
               </View>
-              <View style={styles.readerDownloadInputBlock}>
-                <Text style={styles.readerDownloadLabel}>Đến chương</Text>
-                <TextInput
-                  style={styles.readerDownloadInput}
-                  keyboardType="number-pad"
-                  value={downloadTo}
-                  editable={!downloadBusy}
-                  onChangeText={value =>
-                    setDownloadTo(value.replace(/[^0-9]/g, '').slice(0, 5))
-                  }
-                />
-              </View>
-            </View>
-            {downloadStatus ? (
-              <Text style={styles.readerDownloadStatus}>{downloadStatus}</Text>
-            ) : null}
-            <View style={styles.readerDownloadActions}>
-              <Pressable
-                style={styles.readerDownloadCancel}
-                disabled={downloadBusy}
-                onPress={() => setDownloadOpen(false)}>
-                <Text style={styles.readerDownloadCancelText}>Đóng</Text>
-              </Pressable>
-              <Pressable
-                style={[
-                  styles.readerDownloadConfirm,
-                  downloadBusy && styles.readerDownloadDisabled,
-                ]}
-                disabled={downloadBusy}
-                onPress={downloadChapterRange}>
-                <Text style={styles.readerDownloadConfirmText}>
-                  {downloadBusy ? 'Đang tải...' : 'Tải'}
+              {downloadStatus ? (
+                <Text style={styles.readerDownloadStatus}>
+                  {downloadStatus}
                 </Text>
-              </Pressable>
+              ) : null}
+              <View style={styles.readerDownloadActions}>
+                <Pressable
+                  style={styles.readerDownloadCancel}
+                  disabled={downloadBusy}
+                  onPress={() => setDownloadOpen(false)}>
+                  <Text style={styles.readerDownloadCancelText}>Đóng</Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.readerDownloadConfirm,
+                    downloadBusy && styles.readerDownloadDisabled,
+                  ]}
+                  disabled={downloadBusy}
+                  onPress={downloadChapterRange}>
+                  <Text style={styles.readerDownloadConfirmText}>
+                    {downloadBusy ? 'Đang tải...' : 'Tải'}
+                  </Text>
+                </Pressable>
+              </View>
             </View>
           </View>
-        </View>
+        </Modal>
       ) : null}
       {!downloadOpen && downloadStatus ? (
         <View style={styles.readerDownloadToast}>

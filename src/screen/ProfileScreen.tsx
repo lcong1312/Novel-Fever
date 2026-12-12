@@ -10,9 +10,10 @@ import {
 import {getProfile} from '../services/api';
 import {clearSession, getAuthToken, getCurrentUser} from '../services/storage';
 import type {Screen, User} from '../types';
-import {APP_ICON, BottomNav} from './common';
+import {APP_ICON, AppIcon, BottomNav} from './common';
 import {LoginScreen} from './LoginScreen';
 import {styles} from './styles';
+import {LoadingState} from './LoadingState';
 
 export function ProfileScreen({
   setScreen,
@@ -48,7 +49,7 @@ export function ProfileScreen({
   if (!checked) {
     return (
       <SafeAreaView style={styles.app}>
-        <Text style={styles.emptyText}>Đang mở tài khoản...</Text>
+        <LoadingState label="Đang mở tài khoản..." />
       </SafeAreaView>
     );
   }
@@ -128,7 +129,7 @@ export function ProfileScreen({
                 <Text style={styles.profileMenuTitle}>{title}</Text>
                 <Text style={styles.profileMenuDesc}>{desc}</Text>
               </View>
-              <Text style={styles.chevron}>›</Text>
+              <AppIcon name="chevron" size={20} />
             </Pressable>
           ))}
         </View>

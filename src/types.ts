@@ -8,6 +8,7 @@ export type Book = {
   coverUrl?: string;
   bannerUrl?: string;
   description?: string;
+  descriptionPreview?: string;
   status?: string;
   kind?: string;
   sex?: string;
@@ -17,6 +18,7 @@ export type Book = {
   isFavorite?: boolean;
   viewCount?: number;
   voteCount?: number;
+  likeCount?: number;
   commentCount?: number;
   reviewCount?: number;
   wordCount?: number;
@@ -231,6 +233,7 @@ export type Screen =
       name: 'tts';
       bookId: string;
       chapterId: string;
+      backScreen?: Screen;
       startPlaying?: boolean;
       startTextOffset?: number;
     }
@@ -238,6 +241,7 @@ export type Screen =
       name: 'ttsBg';
       bookId: string;
       chapterId: string;
+      backScreen?: Screen;
       startPlaying?: boolean;
       startTextOffset?: number;
     };

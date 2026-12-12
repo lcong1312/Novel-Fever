@@ -1,4 +1,4 @@
-package com.vcong.novelfever
+package com.macthucac.LVC
 
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise

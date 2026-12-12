@@ -1,6 +1,7 @@
-import React, {useEffect, useMemo, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
-  ActivityIndicator,
+  Modal,
+  FlatList,
   Image,
   Pressable,
   SafeAreaView,
@@ -8,15 +9,15 @@ import {
   Text,
   View,
 } from 'react-native';
-import {findBooks, listBooks} from '../services/api';
-import {
-  getAnyScreenCache,
-  isScreenCacheFresh,
-  setScreenCache,
-} from '../services/screenCache';
-import type {Book, Screen} from '../types';
-import {AppIcon, compact, coverSource, TopAction} from './common';
+import {findBooks} from '../services/api';
+import {usePagedBooks} from '../services/usePagedBooks';
+import {ListRefreshFeedback, ListMoreFeedback} from './PagedListFeedback';
+import {getAnyScreenCache, setScreenCache} from '../services/screenCache';
+import type {Screen} from '../types';
+import {AppIcon, coverSource, TopAction} from './common';
 import {styles} from './styles';
+import {useNavigation} from '../services/NavigationContext';
+import {LoadingState, EmptyState} from './LoadingState';
 
 type FilterState = {
   sort: string;
@@ -33,12 +34,7 @@ type FilterState = {
   school?: string;
 };
 
-type BookListCache = {
-  books: Book[];
-  filters: FilterState;
-  page: number;
-  hasNextPage: boolean;
-};
+type BookListCache = {filters: FilterState};
 
 const sortOptions = [
   ['-new_chap_at', 'Mới lên chương'],
@@ -206,23 +202,36 @@ export function BookListScreen({
   initialSort?: string;
   initialTitle?: string;
 }) {
+  const {goBack} = useNavigation();
   const baseCacheKey = `screen:bookList:${initialSort || ''}:${
     initialTitle || ''
   }`;
   const cached = getAnyScreenCache<BookListCache>(baseCacheKey);
-  const [books, setBooks] = useState<Book[]>(cached?.books || []);
-  const [loading, setLoading] = useState(!cached);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [page, setPage] = useState(cached?.page || 1);
-  const [hasNextPage, setHasNextPage] = useState(cached?.hasNextPage ?? true);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filters, setFilters] = useState<FilterState>(
     cached?.filters || {
       sort: initialSort || '-new_chap_at',
     },
   );
-  const [isFiltering, setIsFiltering] = useState(false);
-  const isFilteringRef = useRef(false);
+  const queryKey = JSON.stringify(
+    Object.entries(filters)
+      .filter(([, value]) => value !== undefined && value !== '')
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  const loadPage = useCallback(
+    (page: number) =>
+      findBooks({
+        sort: filters.sort,
+        page,
+        limit: 20,
+        filters: buildApiFilters(filters),
+      }),
+    [filters],
+  );
+  const list = usePagedBooks(`${baseCacheKey}:v3:${queryKey}`, loadPage);
+  useEffect(() => {
+    setScreenCache<BookListCache>(baseCacheKey, {filters});
+  }, [baseCacheKey, filters]);
 
   const handleSubmitFilters = (nextFilters: FilterState) => {
     const changed =
@@ -242,8 +251,7 @@ export function BookListScreen({
       return;
     }
 
-    isFilteringRef.current = true;
-    setIsFiltering(true);
+    setFilterOpen(false);
     setFilters(nextFilters);
   };
 
@@ -256,139 +264,71 @@ export function BookListScreen({
     [filters],
   );
 
-  useEffect(() => {
-    let alive = true;
-    const latestCache = getAnyScreenCache<BookListCache>(baseCacheKey);
-    const sameFilters =
-      JSON.stringify(latestCache?.filters) === JSON.stringify(filters);
-    if (latestCache && sameFilters) {
-      setBooks(latestCache.books);
-      setPage(latestCache.page);
-      setHasNextPage(latestCache.hasNextPage);
-    }
-    if (sameFilters && isScreenCacheFresh(baseCacheKey)) {
-      setLoading(false);
-      return () => {
-        alive = false;
-      };
-    }
-    setLoading(!latestCache);
-    setBooks([]);
-    setPage(1);
-    setHasNextPage(true);
-    findBooks({
-      sort: filters.sort,
-      page: 1,
-      limit: 20,
-      filters: buildApiFilters(filters),
-    })
-      .then(value => {
-        if (alive) {
-          setBooks(value.books);
-          setHasNextPage(!!value.pagination?.next);
-          setScreenCache<BookListCache>(baseCacheKey, {
-            books: value.books,
-            filters,
-            page: 1,
-            hasNextPage: !!value.pagination?.next,
-          });
-          if (isFilteringRef.current) {
-            setFilterOpen(false);
-            setIsFiltering(false);
-            isFilteringRef.current = false;
-          }
-        }
-      })
-      .catch(err => {
-        console.error('Error loading books in BookListScreen:', err);
-        if (isFilteringRef.current) {
-          setFilterOpen(false);
-          setIsFiltering(false);
-          isFilteringRef.current = false;
-        }
-        return listBooks().then(value => {
-          if (alive) {
-            setBooks(value);
-            setScreenCache<BookListCache>(baseCacheKey, {
-              books: value,
-              filters,
-              page: 1,
-              hasNextPage: false,
-            });
-          }
-        });
-      })
-      .finally(() => alive && setLoading(false));
-    return () => {
-      alive = false;
-    };
-  }, [baseCacheKey, filters]);
-
-  const loadMore = () => {
-    if (loading || loadingMore || !hasNextPage) {
-      return;
-    }
-    setLoadingMore(true);
-    const nextPage = page + 1;
-    findBooks({
-      sort: filters.sort,
-      page: nextPage,
-      limit: 20,
-      filters: buildApiFilters(filters),
-    })
-      .then(value => {
-        setBooks(prev => {
-          const nextBooks = [...prev, ...value.books];
-          setScreenCache<BookListCache>(baseCacheKey, {
-            books: nextBooks,
-            filters,
-            page: nextPage,
-            hasNextPage: !!value.pagination?.next,
-          });
-          return nextBooks;
-        });
-        setPage(nextPage);
-        setHasNextPage(!!value.pagination?.next);
-      })
-      .catch(err => {
-        console.error('Error loading more books in BookListScreen:', err);
-      })
-      .finally(() => {
-        setLoadingMore(false);
-      });
-  };
-
   return (
     <SafeAreaView style={styles.app}>
       <View style={styles.bookListTop}>
-        <TopAction icon="back" onPress={() => setScreen({name: 'explore'})} />
+        <TopAction icon="back" onPress={() => goBack({name: 'explore'})} />
         <Text style={styles.bookListTitle}>
           {initialTitle || 'Danh Sách Truyện'}
         </Text>
         <TopAction icon="filter" onPress={() => setFilterOpen(true)} />
       </View>
-      <ScrollView
-        contentContainerStyle={styles.bookListContent}
+      <FlatList
         showsVerticalScrollIndicator={false}
-        scrollEventThrottle={400}
-        onScroll={event => {
-          const {layoutMeasurement, contentOffset, contentSize} =
-            event.nativeEvent;
-          const isNearBottom =
-            layoutMeasurement.height + contentOffset.y >=
-            contentSize.height - 100;
-          if (isNearBottom) {
-            loadMore();
-          }
-        }}>
-        {loading && books.length === 0 ? (
-          <ActivityIndicator
-            style={styles.loading}
-            color="#1b6f96"
-            size="large"
+        ListHeaderComponent={
+          <View>
+            <ListRefreshFeedback
+              refreshing={list.refreshing}
+              error={list.error}
+              hasBooks={list.books.length > 0}
+              onRetry={() => {
+                void list.refresh();
+              }}
+            />
+            {filterSummary ? (
+              <Text style={{padding: 16, color: '#64748b'}}>
+                {filterSummary}
+              </Text>
+            ) : null}
+          </View>
+        }
+        style={{flex: 1}}
+        contentContainerStyle={[styles.bookListContent, {flexGrow: 1}]}
+        data={list.books}
+        keyExtractor={book => book.id}
+        initialNumToRender={10}
+        maxToRenderPerBatch={8}
+        windowSize={5}
+        onEndReached={() => {
+          void list.loadMore();
+        }}
+        refreshing={list.refreshing}
+        onRefresh={() => {
+          void list.refresh();
+        }}
+        onEndReachedThreshold={0.5}
+        ListEmptyComponent={
+          list.loading ? (
+            <LoadingState label="Đang tải danh sách truyện..." />
+          ) : (
+            <EmptyState
+              message={list.error || 'Không có truyện phù hợp với bộ lọc.'}
+              onRetry={() => {
+                void list.refresh();
+              }}
+            />
+          )
+        }
+        ListFooterComponent={
+          <ListMoreFeedback
+            loading={list.loadingMore}
+            error={list.moreError}
+            onRetry={() => {
+              void list.retryMore();
+            }}
           />
-        ) : null}
-        {books.map((book, index) => (
+        }
+        renderItem={({item: book, index}) => (
           <Pressable
             key={`${book.id}-${index}`}
             style={styles.bookListRow}
@@ -417,27 +357,28 @@ export function BookListScreen({
               <Text style={styles.bookListAuthor} numberOfLines={1}>
                 {book.author || 'Đang cập nhật'}
               </Text>
-              <Text style={styles.bookListMeta}>
-                ★{' '}
-                {book.reviewScore && Number(book.reviewScore) > 0
-                  ? Number(book.reviewScore).toFixed(1)
-                  : '4.9'}{' '}
-                <AppIcon name="book" size={12} color="#999" />{' '}
-                {book.chapterCount || 0}
-              </Text>
+              <View
+                style={{flexDirection: 'row', alignItems: 'center', gap: 5}}>
+                <AppIcon name="star" size={14} color="#d4a34b" />
+                <Text style={styles.bookListMeta}>
+                  {book.reviewScore && Number(book.reviewScore) > 0
+                    ? Number(book.reviewScore).toFixed(1)
+                    : '—'}
+                </Text>
+                <AppIcon name="book" size={14} color="#999" />
+                <Text style={styles.bookListMeta}>
+                  {book.chapterCount || 0} chương
+                </Text>
+              </View>
             </View>
           </Pressable>
-        ))}
-        {loadingMore ? (
-          <ActivityIndicator style={{marginVertical: 12}} />
-        ) : null}
-      </ScrollView>
+        )}
+      />
       {filterOpen ? (
         <FilterSheet
           filters={filters}
           setFilters={handleSubmitFilters}
           onClose={() => setFilterOpen(false)}
-          isLoading={isFiltering}
         />
       ) : null}
     </SafeAreaView>
@@ -448,16 +389,18 @@ function FilterSheet({
   filters,
   setFilters,
   onClose,
-  isLoading,
 }: {
   filters: FilterState;
   setFilters: (filters: FilterState) => void;
   onClose: () => void;
-  isLoading: boolean;
 }) {
   const [draft, setDraft] = useState(filters);
 
   function choose(key: keyof FilterState, value: string) {
+    if (key === 'sort') {
+      setDraft(current => ({...current, sort: value}));
+      return;
+    }
     setDraft(current => {
       const prev = current[key];
       if (!prev) {
@@ -466,12 +409,9 @@ function FilterSheet({
       const parts = prev.split(',').filter(Boolean);
       if (parts.includes(value)) {
         const nextParts = parts.filter(p => p !== value);
-        let nextValue: string | undefined = nextParts.length
+        const nextValue: string | undefined = nextParts.length
           ? nextParts.join(',')
           : undefined;
-        if (key === 'sort' && !nextValue) {
-          nextValue = '-new_chap_at';
-        }
         return {
           ...current,
           [key]: nextValue,
@@ -486,62 +426,56 @@ function FilterSheet({
   }
 
   return (
-    <View style={styles.filterOverlay}>
-      <Pressable
-        style={styles.filterScrim}
-        onPress={isLoading ? undefined : onClose}
-      />
-      <View style={styles.filterSheet}>
-        <ScrollView
-          contentContainerStyle={styles.filterSheetContent}
-          scrollEnabled={!isLoading}
-          showsVerticalScrollIndicator={false}>
-          <FilterSection title="Sắp xếp">
-            {sortOptions.map(([value, label]) => (
-              <FilterChip
-                key={value}
-                label={label}
-                active={
-                  draft.sort ? draft.sort.split(',').includes(value) : false
-                }
-                onPress={() => !isLoading && choose('sort', value)}
-              />
-            ))}
-          </FilterSection>
-          {filterSections.map(section => (
-            <FilterSection
-              key={`${section.key}-${section.title}`}
-              title={section.title}>
-              {section.options.map(option => (
+    <Modal transparent visible animationType="slide" onRequestClose={onClose}>
+      <View style={styles.filterOverlay}>
+        <Pressable style={styles.filterScrim} onPress={onClose} />
+        <View style={styles.filterSheet}>
+          <ScrollView
+            contentContainerStyle={styles.filterSheetContent}
+            scrollEnabled
+            showsVerticalScrollIndicator={false}>
+            <FilterSection title="Sắp xếp">
+              {sortOptions.map(([value, label]) => (
                 <FilterChip
-                  key={option}
-                  label={option}
+                  key={value}
+                  label={label}
                   active={
-                    draft[section.key]
-                      ? draft[section.key]!.split(',').includes(option)
-                      : false
+                    draft.sort ? draft.sort.split(',').includes(value) : false
                   }
-                  onPress={() => !isLoading && choose(section.key, option)}
+                  onPress={() => choose('sort', value)}
                 />
               ))}
             </FilterSection>
-          ))}
-          <View style={styles.filterBottomSpacer} />
-        </ScrollView>
-        <Pressable
-          style={[styles.filterSubmit, isLoading && {opacity: 0.7}]}
-          disabled={isLoading}
-          onPress={() => {
-            setFilters(draft);
-          }}>
-          {isLoading ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : (
+            {filterSections.map(section => (
+              <FilterSection
+                key={`${section.key}-${section.title}`}
+                title={section.title}>
+                {section.options.map(option => (
+                  <FilterChip
+                    key={option}
+                    label={option}
+                    active={
+                      draft[section.key]
+                        ? draft[section.key]!.split(',').includes(option)
+                        : false
+                    }
+                    onPress={() => choose(section.key, option)}
+                  />
+                ))}
+              </FilterSection>
+            ))}
+            <View style={styles.filterBottomSpacer} />
+          </ScrollView>
+          <Pressable
+            style={styles.filterSubmit}
+            onPress={() => {
+              setFilters(draft);
+            }}>
             <Text style={styles.filterSubmitText}>Gửi</Text>
-          )}
-        </Pressable>
+          </Pressable>
+        </View>
       </View>
-    </View>
+    </Modal>
   );
 }
 
