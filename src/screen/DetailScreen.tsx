@@ -223,11 +223,13 @@ export function DetailScreen({
   }
 
   const sorted = useMemo(
-    () =>
-      [...chapters].sort((a, b) =>
+    () => {
+      if (tab !== 'chapters' || !ready) return [];
+      return [...chapters].sort((a, b) =>
         sortAsc ? a.index - b.index : b.index - a.index,
-      ),
-    [chapters, sortAsc],
+      );
+    },
+    [chapters, ready, sortAsc, tab],
   );
 
   return (
@@ -236,7 +238,7 @@ export function DetailScreen({
         showsVerticalScrollIndicator={false}
         style={{flex: 1}}
         contentContainerStyle={styles.detailScroll}
-        data={tab === 'chapters' && ready ? sorted : []}
+        data={sorted}
         keyExtractor={chapter => chapter.id}
         initialNumToRender={12}
         maxToRenderPerBatch={10}

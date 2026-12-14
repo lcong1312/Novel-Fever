@@ -227,7 +227,7 @@ export function TtsScreen({
       })
       .then(value => {
         if (alive && value.length > 0) {
-          setChapters(value.sort((a, b) => a.index - b.index));
+          setChapters([...value].sort((a, b) => a.index - b.index));
         }
         if (alive) {
           setChaptersLoading(false);
@@ -398,15 +398,16 @@ export function TtsScreen({
     };
   }, [bookId, chapterId, state]);
 
+  const sleepTimerActive = sleepLeft > 0;
   useEffect(() => {
-    if (sleepLeft <= 0) {
+    if (!sleepTimerActive) {
       return;
     }
     const timer = setInterval(() => {
       setSleepLeft(value => Math.max(0, value - 1));
     }, 1000);
     return () => clearInterval(timer);
-  }, [sleepLeft]);
+  }, [sleepTimerActive]);
 
   useEffect(() => {
     if (sleepMinutes <= 0 || sleepLeft !== 0) {
@@ -828,7 +829,7 @@ export function TtsScreen({
         {message ? <Text style={styles.ttsMessage}>{message}</Text> : null}
         {recoveryAttempt > 0 ? (
           <Text style={styles.ttsMessage}>
-            Mất kết nối, đang thử lại {recoveryAttempt}/5…
+            {recoveryAttempt > 5 ? 'Đang chờ kết nối tới PC…' : `Mất kết nối, đang thử lại ${recoveryAttempt}/5…`}
           </Text>
         ) : null}
 

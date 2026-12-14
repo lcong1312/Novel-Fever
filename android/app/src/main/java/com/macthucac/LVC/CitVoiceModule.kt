@@ -49,7 +49,11 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
     handler.post {
       try {
         if (queueFailed) { promise.resolve(false); return@post }
-        require(Uri.parse(url).scheme in listOf("https", "http")) { "Invalid audio URL" }
+        val uri = Uri.parse(url)
+        val localClip = uri.scheme == "file" && uri.path?.let {
+          java.io.File(it).canonicalFile.parentFile == java.io.File(reactContext.cacheDir, "cit-local-clips").canonicalFile
+        } == true
+        require(localClip || uri.scheme in listOf("https", "http")) { "Invalid audio URL" }
         queueMode = true
         queueFinished = false
         audioQueue.add(QueueItem(url, chapterId, start, end, title, subtitle, cover))
@@ -99,6 +103,8 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
         if (player === completed && queueMode) {
           player = null
           completed.release()
+          val completedUri = Uri.parse(item.url)
+          if (completedUri.scheme == "file") completedUri.path?.let { java.io.File(it).delete() }
           if (nextReady) promoteFollowing()
           else {
             playbackState = if (queuePaused) "paused" else if (queueFinished && nextPlayer == null && audioQueue.isEmpty()) "completed" else "loading"

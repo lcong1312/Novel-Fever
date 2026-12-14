@@ -3,6 +3,8 @@ import {
   ActivityIndicator,
   AppState,
   Modal,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -117,7 +119,7 @@ export function ReaderScreen({
       updateSettings({...settings, fontSize: newSize});
     }
   };
-  const [loading, setLoading] = useState(!cached?.chapter?.content);
+  const [loading, setLoading] = useState(true);
   const scrollRef = useRef<ScrollView>(null);
   const isNavigatingRef = useRef(false);
   const progressSaveTimerRef = useRef<ReturnType<typeof setTimeout>>();
@@ -159,14 +161,14 @@ export function ReaderScreen({
     isNavigatingRef.current = false;
     const cachedValueForChapter = getAnyScreenCache<ReaderCache>(cacheKey);
     setChapter(cachedValueForChapter?.chapter);
-    setLoading(!cachedValueForChapter?.chapter?.content);
+    setLoading(true);
     if (cachedValueForChapter?.chapters?.length) {
       setChapters(cachedValueForChapter.chapters);
     }
     if (cachedValueForChapter?.settings) {
       setReaderSettings(cachedValueForChapter.settings);
     }
-    scrollRef.current?.scrollTo({y: 0, animated: false});
+    pendingRestoreRef.current = undefined;
 
     async function applyChapter({
       chapterValue,
@@ -185,7 +187,7 @@ export function ReaderScreen({
       if (!alive) {
         return;
       }
-      const sortedChapters = chapterList.sort((a, b) => a.index - b.index);
+      const sortedChapters = [...chapterList].sort((a, b) => a.index - b.index);
       const chapterIndex =
         chapterValue.index ||
         sortedChapters.findIndex(item => item.id === chapterId) + 1 ||
@@ -218,7 +220,7 @@ export function ReaderScreen({
           downloadedAt: chapterValue.downloadedAt || new Date().toISOString(),
         }).catch(err => console.error('Error saving chapter:', err));
       }
-      void saveReadingProgress({
+      const initialProgress: ReadingProgress = {
         bookId,
         chapterId,
         chapterIndex,
@@ -226,7 +228,12 @@ export function ReaderScreen({
         scrollOffset,
         scrollPercent,
         updatedAt: new Date().toISOString(),
-      }).catch(err => console.error('Error saving progress:', err));
+      };
+      latestProgressRef.current = initialProgress;
+      pendingRestoreRef.current = {scrollOffset, scrollPercent};
+      void saveReadingProgress(initialProgress).catch(err =>
+        console.error('Error saving progress:', err),
+      );
 
       setReaderSettings(settingsValue);
       setChapters(sortedChapters);
@@ -239,8 +246,6 @@ export function ReaderScreen({
         scrollOffset,
         scrollPercent,
       });
-
-      pendingRestoreRef.current = {scrollOffset, scrollPercent};
     }
 
     async function loadReader() {
@@ -280,7 +285,7 @@ export function ReaderScreen({
           if (!offlineChapterList.length && !isScreenCacheFresh(cacheKey)) {
             getChapters(bookId)
               .then(async value => {
-                const sorted = value.sort((a, b) => a.index - b.index);
+                const sorted = [...value].sort((a, b) => a.index - b.index);
                 await saveChapters(sorted);
                 if (alive) {
                   setChapters(sorted);
@@ -437,7 +442,7 @@ export function ReaderScreen({
       viewportHeight: number;
     }) => {
       const pending = pendingRestoreRef.current;
-      if (!pending || loading) {
+      if (!pending || !scrollRef.current || viewportHeight <= 0 || contentHeight <= 0) {
         return;
       }
       const offset = scrollPercentToOffset({
@@ -446,16 +451,37 @@ export function ReaderScreen({
         viewportHeight,
         fallbackOffset: pending.scrollOffset,
       });
-      pendingRestoreRef.current = undefined;
       if (offset > 0) {
-        setTimeout(
-          () => scrollRef.current?.scrollTo({y: offset, animated: false}),
-          50,
-        );
+        scrollRef.current.scrollTo({y: offset, animated: false});
+      } else if (!(pending.scrollPercent || pending.scrollOffset)) {
+        pendingRestoreRef.current = undefined;
       }
     },
-    [loading],
+    [],
   );
+
+  function recordScroll(event: NativeSyntheticEvent<NativeScrollEvent>) {
+    const {layoutMeasurement, contentOffset, contentSize} =
+      event.nativeEvent;
+
+    if (layoutMeasurement.height <= 0 || contentSize.height <= layoutMeasurement.height) return;
+    const pending = pendingRestoreRef.current;
+    if (pending) {
+      const target = scrollPercentToOffset({
+        ...pending,
+        fallbackOffset: pending.scrollOffset,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+      });
+      if (Math.abs(contentOffset.y - target) > 1) return;
+      pendingRestoreRef.current = undefined;
+    }
+    queueProgressSave({
+      scrollOffset: contentOffset.y,
+      contentHeight: contentSize.height,
+      viewportHeight: layoutMeasurement.height,
+    });
+  }
 
   function currentTextOffset() {
     const progress = latestProgressRef.current;
@@ -507,7 +533,7 @@ export function ReaderScreen({
       return chapters;
     }
     const nextChapters = await getChapters(bookId);
-    const sorted = nextChapters.sort((a, b) => a.index - b.index);
+    const sorted = [...nextChapters].sort((a, b) => a.index - b.index);
     await saveChapters(sorted);
     setChapters(sorted);
     patchScreenCache<ReaderCache>(cacheKey, {chapters: sorted});
@@ -669,7 +695,10 @@ export function ReaderScreen({
           contentContainerStyle={styles.readerContent}
           pagingEnabled={settings.readingMode === 'paging'}
           showsVerticalScrollIndicator={false}
-          scrollEventThrottle={100}
+          scrollEventThrottle={32}
+          onScrollBeginDrag={() => {
+            pendingRestoreRef.current = undefined;
+          }}
           onLayout={event => {
             scrollMetricsRef.current.viewportHeight =
               event.nativeEvent.layout.height;
@@ -685,16 +714,9 @@ export function ReaderScreen({
               viewportHeight: scrollMetricsRef.current.viewportHeight,
             });
           }}
-          onScroll={event => {
-            const {layoutMeasurement, contentOffset, contentSize} =
-              event.nativeEvent;
-
-            queueProgressSave({
-              scrollOffset: contentOffset.y,
-              contentHeight: contentSize.height,
-              viewportHeight: layoutMeasurement.height,
-            });
-          }}>
+          onScroll={recordScroll}
+          onScrollEndDrag={recordScroll}
+          onMomentumScrollEnd={recordScroll}>
           <Pressable onPress={() => setPanelOpen(true)} onLongPress={() => {}}>
             <Text style={[styles.readerHeading, {color: palette.text}]}>
               {chapter?.title || 'Đang mở chương'}

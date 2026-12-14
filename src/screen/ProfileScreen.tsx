@@ -34,12 +34,17 @@ export function ProfileScreen({
       }
       if (token) {
         getProfile(token)
-          .then(setUser)
+          .then(profile => {
+            if (alive) setUser(profile);
+          })
           .catch(err => {
             console.error('Refresh profile error:', err);
           });
       }
       setChecked(true);
+    }).catch(error => {
+      console.error('Error loading local profile:', error);
+      if (alive) setChecked(true);
     });
     return () => {
       alive = false;

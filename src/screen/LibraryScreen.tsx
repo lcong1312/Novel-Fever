@@ -33,7 +33,7 @@ import {
   removeLegacyDemoData,
   removeProgress,
   saveBooks,
-  saveProgress,
+  saveProgressEntries,
 } from '../services/storage';
 import type {Book, ReadingProgress, Screen} from '../types';
 import {AppIcon, BottomNav, coverSource} from './common';
@@ -82,24 +82,14 @@ export function LibraryScreen({
     ]);
     const readingBooks = remoteReadings.map(item => item.book);
     await saveBooks([...remoteBookmarks, ...readingBooks]);
-    await Promise.all(
-      remoteReadings
-        .map(item => item.progress)
-        .filter(Boolean)
-        .map(progress => saveProgress(progress as ReadingProgress)),
-    );
+    await saveProgressEntries(remoteReadings.flatMap(item => item.progress ? [item.progress] : []));
   }
 
   async function saveRemoteReadingEntries(
     entries: Awaited<ReturnType<typeof getReadingEntries>>,
   ) {
     await saveBooks(entries.map(item => item.book));
-    await Promise.all(
-      entries
-        .map(item => item.progress)
-        .filter(Boolean)
-        .map(progress => saveProgress(progress as ReadingProgress)),
-    );
+    await saveProgressEntries(entries.flatMap(item => item.progress ? [item.progress] : []));
   }
 
   async function uploadLocalLibraryToAccount(token: string) {
@@ -155,7 +145,7 @@ export function LibraryScreen({
     [tab],
   );
 
-  const loadBooks = useCallback(async () => {
+  const loadBooks = useCallback(async (isActive: () => boolean) => {
     patchScreenCache<LibraryStateCache>('screen:library:state', {tab});
     const nextCacheKey = `screen:library:${tab}`;
     const cachedTab = getAnyScreenCache<LibraryListCache>(nextCacheKey);
@@ -176,10 +166,12 @@ export function LibraryScreen({
       if (token) {
         await promptLibrarySync(token);
         const remoteBooks = await loadRemoteBooksForTab(token);
-        setBooks(remoteBooks);
+
         const progress = Object.fromEntries(
           (await getAllProgress()).map(item => [item.bookId, item]),
         );
+        if (!isActive()) return;
+        setBooks(remoteBooks);
         setProgressByBook(progress);
         setScreenCache<LibraryListCache>(nextCacheKey, {
           books: remoteBooks,
@@ -191,6 +183,8 @@ export function LibraryScreen({
       const progress = Object.fromEntries(
         (await getAllProgress()).map(item => [item.bookId, item]),
       );
+
+      if (!isActive()) return;
       setBooks(localBooks);
       setProgressByBook(progress);
       setScreenCache<LibraryListCache>(nextCacheKey, {
@@ -203,6 +197,8 @@ export function LibraryScreen({
       const progress = Object.fromEntries(
         (await getAllProgress()).map(item => [item.bookId, item]),
       );
+
+      if (!isActive()) return;
       setBooks(localBooks);
       setProgressByBook(progress);
       setScreenCache<LibraryListCache>(nextCacheKey, {
@@ -210,32 +206,15 @@ export function LibraryScreen({
         progressByBook: progress,
       });
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
   }, [loadRemoteBooksForTab, promptLibrarySync, tab]);
 
   useEffect(() => {
-    loadBooks();
+    let active = true;
+    void loadBooks(() => active);
+    return () => { active = false; };
   }, [loadBooks]);
-
-  useEffect(() => {
-    getAllProgress()
-      .then(progress =>
-        setProgressByBook(() => {
-          const next = Object.fromEntries(
-            progress.map(item => [item.bookId, item]),
-          );
-          setScreenCache<LibraryListCache>(listCacheKey, {
-            books,
-            progressByBook: next,
-          });
-          return next;
-        }),
-      )
-      .catch(err => {
-        console.error('Error loading reading progress:', err);
-      });
-  }, [books, listCacheKey]);
 
   async function removeBookmarkBook(book: Book) {
     setBooks(current => {

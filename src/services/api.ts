@@ -1188,7 +1188,7 @@ export async function getGifts() {
 }
 
 export async function getBookOptions() {
-  return requestJson<RawRecord>(API_ENDPOINTS.options);
+  return requestJson<{facets?: Record<string, string[]>}>(API_ENDPOINTS.options);
 }
 
 export async function getBookRanks(bookId: string) {

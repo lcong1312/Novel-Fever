@@ -30,6 +30,7 @@ export async function retryNetwork<T>(
     wait: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
     onRetry?: (attempt: number) => void;
     onSettled?: () => void;
+    keepWaiting?: boolean;
   },
 ) {
   let retried = false;
@@ -42,6 +43,11 @@ export async function retryNetwork<T>(
         throwIfAborted(options.signal);
         if (!isRetryableNetworkError(error)) throw error;
         if (attempt >= NETWORK_RETRY_DELAYS_MS.length) {
+          if (options.keepWaiting) {
+            options.onRetry?.(6);
+            await options.wait(15000, options.signal);
+            continue;
+          }
           throw new Error(
             'Không kết nối được sau 5 lần thử lại. Vui lòng kiểm tra mạng rồi nghe tiếp.',
           );

@@ -59,6 +59,10 @@ const statements = [
     PRIMARY KEY (user_id, task_id, claim_day),
     FOREIGN KEY (user_id) REFERENCES nf_users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS nf_daily_views (
+    novel_id INT NOT NULL, day DATE NOT NULL, views BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    PRIMARY KEY (day,novel_id), FOREIGN KEY (novel_id) REFERENCES novels(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
   `CREATE TABLE IF NOT EXISTS nf_book_stats (
     novel_id INT PRIMARY KEY,
     views BIGINT UNSIGNED NOT NULL DEFAULT 0,

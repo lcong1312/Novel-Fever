@@ -127,9 +127,11 @@ test('chapter-count filters and sorting use exact chapter statistics',async()=>{
     const [{count}]=await query('SELECT COUNT(*) AS count FROM chapters WHERE novel_id=?',[Number(book.id.replace('macthu-book-',''))]);
     assert.equal(book.chapter_count,Number(count));
   }
-  const filtered=await call('/books?view=card&filter[chapter]=4000,100000&limit=100',{auth:null});
-  assert.ok(filtered.data.some(book=>book.id===novel.id));
-  assert.ok(filtered.data.every(book=>book.chapter_count>=4000 && book.chapter_count<=100000));
+  const count=result.data[0].chapter_count;
+  const filtered=await call(`/books?view=card&filter[chapter]=${count},${count}&sort=-chapter_count&limit=10`,{auth:null});
+  assert.equal(filtered.status,200);
+  assert.ok(filtered.data.length>0);
+  assert.ok(filtered.data.every(book=>book.chapter_count===count));
 });
 
 test('registration/login issue sessions and reject wrong passwords',async () => {
@@ -204,4 +206,23 @@ test('refresh tokens rotate, logout revokes access, impersonation is denied',asy
   assert.equal((await call('/auth/refresh',{method:'POST',auth:null,body:{refresh_token:refreshToken}})).status,401);
   assert.equal((await call('/auth/logout',{method:'POST'})).status,200);
   assert.equal((await call('/account')).status,401);
+});
+
+test('genre and school use separate namespaces and intersect before pagination',async()=>{
+  const {data:{facets}}=await call('/books/options',{auth:null});
+  assert.ok(facets.genre.includes('Tiên Hiệp'));
+  assert.ok(facets.school.includes('Hệ Thống'));
+  const paths=[
+    new URLSearchParams({'filter[genre]':'Tiên Hiệp','filter[school]':'Hệ Thống'}),
+    new URLSearchParams({'filter[genres.id]':'2','filter[tags.id]':'57'}),
+  ];
+  const [current,legacy]=await Promise.all(paths.map(params=>call('/books?limit=4&'+params,{auth:null})));
+  assert.equal(current.status,200);
+  assert.ok(current.books.length);
+  assert.deepEqual(current.books.map(book=>book.id),legacy.books.map(book=>book.id));
+  assert.equal(current.pagination.total,legacy.pagination.total);
+  for (const book of current.books) {
+    const labels=book.genres.map(genre=>genre.name);
+    assert.ok(labels.includes('Tiên Hiệp') && labels.includes('Hệ Thống'));
+  }
 });

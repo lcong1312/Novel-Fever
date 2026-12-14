@@ -126,6 +126,7 @@ export default function App(): React.JSX.Element {
     if (screen.name === 'reader') {
       return (
         <ReaderScreen
+          key={JSON.stringify([screen.bookId, screen.chapterId, screen.startScrollPercent])}
           bookId={screen.bookId}
           chapterId={screen.chapterId}
           setScreen={navigate}

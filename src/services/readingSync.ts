@@ -40,8 +40,7 @@ async function uploadPending() {
 }
 
 export async function saveReadingProgress(progress: ReadingProgress) {
-  const token = await getAuthToken();
-  await saveProgress(progress);
+  const [, token] = await Promise.all([saveProgress(progress), getAuthToken()]);
   clearScreenCache('screen:library:history');
   clearScreenCache('screen:library:bookmark');
   pending.set(`${token || 'guest'}:${progress.bookId}`, {progress, token});

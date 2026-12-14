@@ -8,8 +8,9 @@ import com.facebook.react.uimanager.ViewManager
 class CitVoicePackage : ReactPackage {
   override fun createNativeModules(
     reactContext: ReactApplicationContext,
-  ): List<NativeModule> = listOf(
+  ): List<NativeModule> = listOfNotNull(
     CitVoiceModule(reactContext),
+    VoiceBuffer(reactContext),
     ChapterFileStorageModule(reactContext),
   )
 

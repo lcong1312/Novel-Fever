@@ -112,6 +112,7 @@ android {
         }
         standalone {
             initWith release
+            ndk { abiFilters 'arm64-v8a' }
             signingConfig signingConfigs.debug
             matchingFallbacks = ['release']
             versionNameSuffix "-standalone"

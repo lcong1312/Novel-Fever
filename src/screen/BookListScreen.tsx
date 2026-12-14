@@ -9,7 +9,7 @@ import {
   Text,
   View,
 } from 'react-native';
-import {findBooks} from '../services/api';
+import {findBooks, getBookOptions} from '../services/api';
 import {usePagedBooks} from '../services/usePagedBooks';
 import {ListRefreshFeedback, ListMoreFeedback} from './PagedListFeedback';
 import {getAnyScreenCache, setScreenCache} from '../services/screenCache';
@@ -28,7 +28,6 @@ type FilterState = {
   chapters?: string;
   published?: string;
   genre?: string;
-  subGenre?: string;
   character?: string;
   world?: string;
   school?: string;
@@ -48,150 +47,36 @@ const sortOptions = [
   ['-bookmark_count', 'Lượt đánh dấu'],
   ['-review_score', 'Lượt đánh giá'],
   ['review_score', 'Điểm đánh giá'],
-  ['-latest_index', 'Số chương'],
+  ['-chapter_count', 'Số chương'],
   ['books.name', 'Tên truyện'],
 ] as const;
 
-const filterSections: Array<{
-  key: keyof FilterState;
-  title: string;
-  options: string[];
-}> = [
-  {key: 'type', title: 'Loại', options: ['Chuyển ngữ', 'Sáng tác']},
-  {key: 'gender', title: 'Giới tính', options: ['Truyện nam', 'Truyện nữ']},
-  {
-    key: 'status',
-    title: 'Tình trạng',
-    options: ['Còn tiếp', 'Hoàn thành', 'Tạm dừng'],
-  },
-  {
-    key: 'attribute',
-    title: 'Thuộc tính',
-    options: ['Chọn lọc', 'Chất lượng cao', 'Miễn phí', 'Thu phí'],
-  },
-  {
-    key: 'chapters',
-    title: 'Số chương',
-    options: ['< 300', '300-600', '600-1000', '> 1000'],
-  },
-  {
-    key: 'published',
-    title: 'Ngày xuất bản',
-    options: ['Trong 1 tuần', 'Trong 1 tháng', 'Trong 3 tháng', 'Trong 1 năm'],
-  },
-  {
-    key: 'genre',
-    title: 'Thể loại',
-    options: [
-      'Tiên Hiệp',
-      'Huyền Huyễn',
-      'Khoa Huyễn',
-      'Võng Du',
-      'Đô Thị',
-      'Đồng Nhân',
-      'Dã Sử',
-      'Cạnh Kỹ',
-      'Huyền Nghi',
-      'Kiếm Hiệp',
-      'Kỳ Ảo',
-      'Light Novel',
-    ],
-  },
-  {
-    key: 'subGenre',
-    title: 'Thể loại',
-    options: [
-      'Hiện Đại Ngôn Tình',
-      'Huyền Huyễn Ngôn Tình',
-      'Tiên Hiệp Kỳ Duyên',
-      'Cổ Đại Ngôn Tình',
-      'Huyền Nghi Thần Quái',
-      'Khoa Huyễn Không Gian',
-      'Lãng Mạn Thanh Xuân',
-    ],
-  },
-  {
-    key: 'character',
-    title: 'Tính cách nhân vật chính',
-    options: [
-      'Điềm Đạm',
-      'Nhiệt Huyết',
-      'Vô Sỉ',
-      'Thiết Huyết',
-      'Nhẹ Nhàng',
-      'Cơ Trí',
-      'Lãnh Khốc',
-      'Kiêu Ngạo',
-      'Ngu Ngốc',
-      'Giảo Hoạt',
-    ],
-  },
-  {
-    key: 'world',
-    title: 'Bối cảnh thế giới',
-    options: [
-      'Đông Phương Huyền Huyễn',
-      'Dị Thế Đại Lục',
-      'Vương Triều Tranh Bá',
-      'Cao Võ Thế Giới',
-      'Tây Phương Kỳ Huyễn',
-      'Hiện Đại Ma Pháp',
-      'Hắc Ám Huyền Tưởng',
-      'Lịch Sử Thần Thoại',
-      'Võ Hiệp Huyễn Tưởng',
-      'Cổ Võ Tương Lai',
-      'Tu Chân Văn Minh',
-      'Huyền Tưởng Tu Tiên',
-      'Hiện Đại Tu Chân',
-      'Thần Thoại Tu Chân',
-      'Đô Thị Sinh Hoạt',
-      'Đô Thị Dị Năng',
-    ],
-  },
-  {
-    key: 'school',
-    title: 'Lưu phái',
-    options: [
-      'Hệ Thống',
-      'Lão Gia',
-      'Bàn Thờ',
-      'Tùy Thân',
-      'Phàm Nhân',
-      'Vô Địch',
-      'Xuyên Qua',
-      'Nữ Cường',
-      'Khế Ước',
-      'Trọng Sinh',
-      'Hồng Lâu',
-      'Học Viện',
-      'Biến Thân',
-      'Cổ Ngu',
-      'Chuyển Thế',
-      'Xuyên Sách',
-      'Đần Xuyên',
-      'Phế Tài',
-      'Dưỡng Thành',
-      'Cơm Mềm',
-      'Vô Hạn',
-      'Mary Sue',
-      'Cá Mặn',
-      'Xây Dựng Thế Lực',
-      'Xuyên Nhanh',
-      'Nữ Phụ',
-      'Vả Mặt',
-      'Sảng Văn',
-      'Xuyên Không',
-      'Ngọt Sủng',
-      'Ngự Thú',
-      'Điền Viên',
-      'Toàn Dân',
-      'Mỹ Thực',
-      'Phản Phái',
-      'Sau Màn',
-      'Thiên Tài',
-    ],
-  },
-];
+const sectionTitles = {
+  type: 'Loại',
+  gender: 'Giới tính',
+  status: 'Tình trạng',
+  attribute: 'Thuộc tính',
+  chapters: 'Số chương',
+  published: 'Ngày xuất bản',
+  genre: 'Thể loại',
+  character: 'Tính cách nhân vật chính',
+  world: 'Bối cảnh thế giới',
+  school: 'Lưu phái',
+} as const;
+
+const chapterRanges: Record<string, string> = {
+  '< 300': '0,299',
+  '300-599': '300,599',
+  '600-1000': '600,1000',
+  '> 1000': '1001,2147483647',
+};
+const dateRanges: Record<string, number> = {
+  'Trong 1 tuần': 7,
+  'Trong 1 tháng': 30,
+  'Trong 3 tháng': 90,
+  'Trong 1 năm': 365,
+};
+type Facets = Record<string, string[]>;
 
 export function BookListScreen({
   setScreen,
@@ -203,7 +88,7 @@ export function BookListScreen({
   initialTitle?: string;
 }) {
   const {goBack} = useNavigation();
-  const baseCacheKey = `screen:bookList:${initialSort || ''}:${
+  const baseCacheKey = `screen:bookList:v4:${initialSort || ''}:${
     initialTitle || ''
   }`;
   const cached = getAnyScreenCache<BookListCache>(baseCacheKey);
@@ -234,23 +119,6 @@ export function BookListScreen({
   }, [baseCacheKey, filters]);
 
   const handleSubmitFilters = (nextFilters: FilterState) => {
-    const changed =
-      Object.keys(nextFilters).some(
-        key =>
-          nextFilters[key as keyof FilterState] !==
-          filters[key as keyof FilterState],
-      ) ||
-      Object.keys(filters).some(
-        key =>
-          nextFilters[key as keyof FilterState] !==
-          filters[key as keyof FilterState],
-      );
-
-    if (!changed) {
-      setFilterOpen(false);
-      return;
-    }
-
     setFilterOpen(false);
     setFilters(nextFilters);
   };
@@ -346,7 +214,7 @@ export function BookListScreen({
             <Image source={coverSource(book)} style={styles.bookListCover} />
             <View style={styles.bookListInfo}>
               <Text style={styles.bookListTags} numberOfLines={1}>
-                {(book.categories || ['Huyền Huyễn'])
+                {(book.categories || [])
                   .slice(0, 2)
                   .map(item => `#${item.toUpperCase()}`)
                   .join('  ')}
@@ -395,6 +263,38 @@ function FilterSheet({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(filters);
+
+  const [facets, setFacets] = useState<Facets>();
+  const [error, setError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    getBookOptions()
+      .then(result => {
+        if (!result.data?.facets) throw new Error('Thiếu dữ liệu bộ lọc');
+        if (active) setFacets(result.data.facets);
+      })
+      .catch(() => {
+        if (active) setError(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [attempt]);
+  const options: Record<keyof typeof sectionTitles, string[] | undefined> = {
+    ...facets,
+    type: facets?.kind,
+    gender: facets?.gender,
+    status: facets?.status,
+    attribute: ['Miễn phí'],
+    chapters: Object.keys(chapterRanges),
+    published: Object.keys(dateRanges),
+    genre: facets?.genre,
+    character: facets?.character,
+    world: facets?.world,
+    school: facets?.school,
+  };
 
   function choose(key: keyof FilterState, value: string) {
     if (key === 'sort') {
@@ -446,24 +346,39 @@ function FilterSheet({
                 />
               ))}
             </FilterSection>
-            {filterSections.map(section => (
-              <FilterSection
-                key={`${section.key}-${section.title}`}
-                title={section.title}>
-                {section.options.map(option => (
-                  <FilterChip
-                    key={option}
-                    label={option}
-                    active={
-                      draft[section.key]
-                        ? draft[section.key]!.split(',').includes(option)
-                        : false
-                    }
-                    onPress={() => choose(section.key, option)}
-                  />
-                ))}
-              </FilterSection>
-            ))}
+            {error ? (
+              <Pressable onPress={() => setAttempt(value => value + 1)}>
+                <Text>Không tải được bộ lọc. Chạm để thử lại.</Text>
+              </Pressable>
+            ) : null}
+            {(
+              Object.keys(sectionTitles) as Array<keyof typeof sectionTitles>
+            ).map(key => {
+              const selected = draft[key]?.split(',').filter(Boolean) || [];
+              const values = [
+                ...new Set([...(options[key] || []), ...selected]),
+              ];
+              return (
+                <FilterSection key={key} title={sectionTitles[key]}>
+                  {key === 'published' ? (
+                    <Text>Ngày truyện được thêm vào danh mục</Text>
+                  ) : null}
+                  {values.map(option => (
+                    <FilterChip
+                      key={option}
+                      label={option}
+                      active={selected.includes(option)}
+                      onPress={() => choose(key, option)}
+                    />
+                  ))}
+                  {!values.length && !error ? (
+                    <Text>
+                      {facets ? 'Nguồn chưa có dữ liệu' : 'Đang tải…'}
+                    </Text>
+                  ) : null}
+                </FilterSection>
+              );
+            })}
             <View style={styles.filterBottomSpacer} />
           </ScrollView>
           <Pressable
@@ -515,230 +430,25 @@ function FilterChip({
   );
 }
 
-const genreMap: Record<string, string> = {
-  'Tiên Hiệp': '2',
-  'Huyền Huyễn': '3',
-  'Khoa Huyễn': '4',
-  'Võng Du': '5',
-  'Đô Thị': '6',
-  'Đồng Nhân': '7',
-  'Dã Sử': '8',
-  'Cạnh Kỹ': '9',
-  'Huyền Nghi': '11',
-  'Kiếm Hiệp': '12',
-  'Kỳ Ảo': '20',
-  'Light Novel': '22',
-  'Hiện Đại Ngôn Tình': '10',
-  'Huyền Huyễn Ngôn Tình': '13',
-  'Tiên Hiệp Kỳ Duyên': '14',
-  'Cổ Đại Ngôn Tình': '15',
-  'Huyền Nghi Thần Quái': '16',
-  'Khoa Huyễn Không Gian': '17',
-  'Lãng Mạn Thanh Xuân': '18',
-};
-
-const tagMap: Record<string, string> = {
-  // Character
-  'Điềm Đạm': '1',
-  'Nhiệt Huyết': '2',
-  'Vô Sỉ': '3',
-  'Thiết Huyết': '4',
-  'Nhẹ Nhàng': '5',
-  'Cơ Trí': '6',
-  'Lãnh Khốc': '7',
-  'Kiêu Ngạo': '8',
-  'Ngu Ngốc': '9',
-  'Giảo Hoạt': '10',
-
-  // World
-  'Đông Phương Huyền Huyễn': '11',
-  'Dị Thế Đại Lục': '12',
-  'Vương Triều Tranh Bá': '13',
-  'Cao Võ Thế Giới': '14',
-  'Tây Phương Kỳ Huyễn': '15',
-  'Hiện Đại Ma Pháp': '16',
-  'Hắc Ám Huyền Tưởng': '17',
-  'Hắc Ám Huyễn Tưởng': '17',
-  'Lịch Sử Thần Thoại': '18',
-  'Võ Hiệp Huyễn Tưởng': '19',
-  'Cổ Võ Tương Lai': '20',
-  'Tu Chân Văn Minh': '21',
-  'Huyền Tưởng Tu Tiên': '22',
-  'Huyễn Tưởng Tu Tiên': '22',
-  'Hiện Đại Tu Chân': '23',
-  'Thần Thoại Tu Chân': '24',
-  'Đô Thị Sinh Hoạt': '27',
-  'Đô Thị Dị Năng': '28',
-
-  // School
-  'Hệ Thống': '57',
-  'Lão Gia': '58',
-  'Bàn Thờ': '59',
-  'Tùy Thân': '60',
-  'Phàm Nhân': '61',
-  'Vô Địch': '62',
-  'Xuyên Qua': '63',
-  'Nữ Cường': '64',
-  'Khế Ước': '65',
-  'Trọng Sinh': '66',
-  'Hồng Lâu': '67',
-  'Học Viện': '68',
-  'Biến Thân': '69',
-  'Cổ Ngu': '70',
-  'Chuyển Thế': '71',
-  'Xuyên Sách': '72',
-  'Đần Xuyên': '73',
-  'Đàn Xuyên': '73',
-  'Phế Tài': '74',
-  'Dưỡng Thành': '75',
-  'Cơm Mềm': '76',
-  'Vô Hạn': '77',
-  'Mary Sue': '78',
-  'Cá Mặn': '79',
-  'Xây Dựng Thế Lực': '80',
-  'Xuyên Nhanh': '81',
-  'Nữ Phụ': '82',
-  'Vả Mặt': '83',
-  'Sảng Văn': '84',
-  'Xuyên Không': '85',
-  'Ngọt Sủng': '89',
-  'Ngự Thú': '90',
-  'Điền Viên': '91',
-  'Toàn Dân': '92',
-  'Mỹ Thực': '95',
-  'Phản Phái': '96',
-  'Sau Màn': '97',
-  'Thiên Tài': '98',
-};
-
-const genderMap: Record<string, string> = {
-  'Truyện nam': '1',
-  'Truyện nữ': '2',
-};
-
-const typeMap: Record<string, string> = {
-  'Chuyển ngữ': '1',
-  'Sáng tác': '2',
-};
-
-const statusMap: Record<string, string> = {
-  'Còn tiếp': '1',
-  'Hoàn thành': '2',
-  'Tạm dừng': '3',
-};
-
-const attributeMap: Record<string, string> = {
-  'Chọn lọc': 'picked',
-  'Chất lượng cao': 'quality',
-  'Miễn phí': 'free',
-  'Thu phí': 'vip',
-};
-
-const chapterMap: Record<string, string> = {
-  '< 300': '0,301',
-  '300-600': '300,601',
-  '600-1000': '600,1001',
-  '> 1000': '1000,20000',
-};
-
-const dateMap: Record<string, string> = {
-  'Trong 1 tuần': '7',
-  'Trong 1 tháng': '30',
-  'Trong 3 tháng': '90',
-  'Trong 1 năm': '365',
-};
-
 function buildApiFilters(filters: FilterState) {
-  const apiFilters: Record<string, string | number | undefined> = {};
-
-  if (filters.gender) {
-    const ids = filters.gender
-      .split(',')
-      .map(name => genderMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.gender = ids.join(',');
-    }
-  }
-
-  if (filters.type) {
-    const ids = filters.type
-      .split(',')
-      .map(name => typeMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.kind = ids.join(',');
-    }
-  }
-
-  if (filters.status) {
-    const ids = filters.status
-      .split(',')
-      .map(name => statusMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.status = ids.join(',');
-    }
-  }
-
-  if (filters.attribute) {
-    const ids = filters.attribute
-      .split(',')
-      .map(name => attributeMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.type = ids.join(',');
-    }
-  }
-
-  if (filters.chapters) {
-    const ids = filters.chapters
-      .split(',')
-      .map(name => chapterMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.chapter = ids.join(',');
-    }
-  }
-
-  if (filters.published) {
-    const ids = filters.published
-      .split(',')
-      .map(name => dateMap[name])
-      .filter(Boolean);
-    if (ids.length > 0) {
-      apiFilters.date = ids.join(',');
-    }
-  }
-
-  // Genres
-  const selectedGenres: string[] = [];
-  if (filters.genre) {
-    selectedGenres.push(...filters.genre.split(','));
-  }
-  if (filters.subGenre) {
-    selectedGenres.push(...filters.subGenre.split(','));
-  }
-  const genreIds = selectedGenres.map(name => genreMap[name]).filter(Boolean);
-  if (genreIds.length > 0) {
-    apiFilters['genres.id'] = genreIds.join(',');
-  }
-
-  // Tags
-  const selectedTags: string[] = [];
-  if (filters.character) {
-    selectedTags.push(...filters.character.split(','));
-  }
-  if (filters.world) {
-    selectedTags.push(...filters.world.split(','));
-  }
-  if (filters.school) {
-    selectedTags.push(...filters.school.split(','));
-  }
-  const tagIds = selectedTags.map(name => tagMap[name]).filter(Boolean);
-  if (tagIds.length > 0) {
-    apiFilters['tags.id'] = tagIds.join(',');
-  }
-
-  return apiFilters;
+  const ranges = filters.chapters
+    ?.split(',')
+    .map(label => chapterRanges[label])
+    .filter(Boolean);
+  const days = filters.published
+    ?.split(',')
+    .map(label => dateRanges[label])
+    .filter(Boolean);
+  return {
+    kind: filters.type,
+    gender: filters.gender,
+    status: filters.status,
+    type: filters.attribute,
+    chapter: ranges?.join(','),
+    date: days?.length ? Math.max(...days) : undefined,
+    genre: filters.genre,
+    character: filters.character,
+    world: filters.world,
+    school: filters.school,
+  };
 }

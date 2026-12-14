@@ -178,21 +178,34 @@ async function writeChapterPayload(chapter: Chapter) {
   return true;
 }
 
-export async function removeLegacyDemoData() {
+let demoMigration: Promise<void> | undefined;
+export function removeLegacyDemoData() {
+  if (!demoMigration) demoMigration = migrateLegacyDemo().catch(error => {
+    demoMigration = undefined;
+    throw error;
+  });
+  return demoMigration;
+}
+async function migrateLegacyDemo() {
+  const marker = 'nf:legacy-demo-removed:v1';
+  if (await AsyncStorage.getItem(marker)) return;
   const [books, progress] = await Promise.all([
     getMap<Book>(KEYS.books),
     getMap<ReadingProgress>(KEYS.progress),
   ]);
 
+  const hasBook = LEGACY_DEMO_BOOK_ID in books;
+  const hasProgress = LEGACY_DEMO_BOOK_ID in progress;
   delete books[LEGACY_DEMO_BOOK_ID];
   delete progress[LEGACY_DEMO_BOOK_ID];
 
   await Promise.all([
-    setMap(KEYS.books, books),
+    hasBook && setMap(KEYS.books, books),
     deleteOfflineChapter(LEGACY_DEMO_CHAPTER_ID),
     dropLegacyChapterStore(),
-    setMap(KEYS.progress, progress),
+    hasProgress && setMap(KEYS.progress, progress),
   ]);
+  await AsyncStorage.setItem(marker, '1');
 }
 
 export async function markLibrarySyncPending() {
@@ -468,14 +481,21 @@ export async function deleteOfflineChapter(chapterId: string) {
 let progressWrite: Promise<void> = Promise.resolve();
 
 export function saveProgress(progress: ReadingProgress) {
+  return saveProgressEntries([progress]);
+}
+
+export function saveProgressEntries(entries: ReadingProgress[]) {
+  if (!entries.length) return Promise.resolve();
   const write = progressWrite.then(async () => {
     const all = await getMap<ReadingProgress>(KEYS.progress);
-    const current = all[progress.bookId];
-    if (current && current.updatedAt > progress.updatedAt) {
-      return;
+    let changed = false;
+    for (const progress of entries) {
+      const current = all[progress.bookId];
+      if (current && current.updatedAt > progress.updatedAt) continue;
+      all[progress.bookId] = progress;
+      changed = true;
     }
-    all[progress.bookId] = progress;
-    await setMap(KEYS.progress, all);
+    if (changed) await setMap(KEYS.progress, all);
   });
   progressWrite = write.catch(() => undefined);
   return write;
@@ -488,6 +508,7 @@ export async function removeProgress(bookId: string) {
 }
 
 export async function getProgress(bookId: string) {
+  await progressWrite;
   return (await getMap<ReadingProgress>(KEYS.progress))[bookId];
 }
 

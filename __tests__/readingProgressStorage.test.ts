@@ -4,6 +4,7 @@ import {
   getAllProgress,
   getProgress,
   saveProgress,
+  saveProgressEntries,
   saveSession,
   clearSession,
   saveBook,
@@ -95,4 +96,21 @@ it('keeps account histories separate and carries guest reading into the first lo
   await clearSession();
   await saveSession('token-a', {id: 'account-a', name: 'Reader A'});
   expect(await getProgress(progress.bookId)).toEqual(progress);
+});
+
+it('merges a batch with concurrent reader updates and writes it once', async () => {
+  const latest = {
+    bookId: 'a', chapterId: '43', scrollOffset: 20,
+    updatedAt: '2026-12-13T02:00:00.000Z',
+  };
+  const earlier = {...latest, chapterId: '7', updatedAt: '2026-12-13T01:00:00.000Z'};
+  const write = jest.mocked(AsyncStorage.setItem);
+  write.mockClear();
+  await Promise.all([
+    saveProgress(latest),
+    saveProgressEntries([earlier, {...earlier, bookId: 'b'}, {...latest, bookId: 'b'}]),
+  ]);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(await getProgress('a')).toEqual(latest);
+  expect(await getProgress('b')).toEqual({...latest, bookId: 'b'});
 });

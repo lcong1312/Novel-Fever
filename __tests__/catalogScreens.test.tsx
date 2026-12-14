@@ -11,6 +11,9 @@ import {clearAllScreenCaches} from '../src/services/screenCache';
 jest.mock('../src/services/api', () => ({
   findBooks: jest.fn(),
   getRankings: jest.fn(),
+  getBookOptions: async () => ({
+    data: {facets: {genre: ['Tiên Hiệp'], school: ['Hệ Thống']}},
+  }),
 }));
 jest.mock('../src/screen/Icon', () => ({AppIcon: () => null}));
 jest.mock('../src/services/NavigationContext', () => ({
@@ -112,4 +115,38 @@ it('caches book lists per filter and sends a single valid sorting criterion', as
   expect(
     jest.mocked(findBooks).mock.calls.map(([options]) => options?.sort),
   ).toEqual(['-new_chap_at', '-view_count']);
+});
+it('combines catalog facets, disjoint chapter ranges and overlapping date windows', async () => {
+  jest.mocked(findBooks).mockResolvedValue(result('book'));
+  act(() => {
+    tree = renderer.create(<BookListScreen setScreen={jest.fn()} />);
+  });
+  await act(flush);
+  const filter = tree!.root
+    .findAllByType(TopAction)
+    .find(node => node.props.icon === 'filter');
+  act(() => filter!.props.onPress());
+  await act(flush);
+  for (const label of [
+    'Tiên Hiệp',
+    'Hệ Thống',
+    '< 300',
+    '> 1000',
+    'Trong 1 tuần',
+    'Trong 1 tháng',
+  ])
+    press(label);
+  press('Gửi');
+  await act(flush);
+  expect(findBooks).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      page: 1,
+      filters: expect.objectContaining({
+        genre: 'Tiên Hiệp',
+        school: 'Hệ Thống',
+        chapter: '0,299,1001,2147483647',
+        date: 30,
+      }),
+    }),
+  );
 });

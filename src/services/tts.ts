@@ -47,6 +47,7 @@ type VoiceJob = {
   message?: string;
 };
 const player = NativeModules.CitVoice;
+const voiceBuffer = NativeModules.VoiceBuffer;
 let state: TtsState = 'idle';
 let rate = 0.5,
   pitch = 1,
@@ -107,6 +108,7 @@ function retryVoiceNetwork<T>(
 ) {
   return retryNetwork(operation, {
     signal,
+    keepWaiting: Boolean(voiceBuffer),
     wait: waitForNetwork,
     onRetry: attempt => {
       if (!signal?.aborted) emitRecovery(stage, attempt);
@@ -178,10 +180,11 @@ async function audio(
             chapter_id: metadata.chapterId,
             text,
             voice_id: selectedVoice || undefined,
+            audio_format: voiceBuffer ? 'aac' : undefined,
           },
           signal,
         );
-        started ||= Date.now();
+        started = Date.now();
       }
       while (job.status !== 'ready') {
         if (signal?.aborted) {
@@ -195,7 +198,8 @@ async function audio(
           throw error;
         }
         if (Date.now() - started > 180000) {
-          throw new Error('Tạo giọng lâu hơn dự kiến. Vui lòng thử lại.');
+          job = undefined;
+          throw new NetworkHttpError('Dịch vụ giọng đọc chưa sẵn sàng.', 503);
         }
         // A native timer also resolves while Android has paused foreground JS timers.
         if (player?.waitForAudio) {
@@ -220,7 +224,17 @@ async function audio(
           throw error;
         }
       }
-      return `${API_CONFIG.baseUrl}${job.audio_url}`;
+      const url = `${API_CONFIG.baseUrl}${job.audio_url}`;
+      if (!voiceBuffer) return {url, durationMs: 0};
+      throwIfAborted(signal);
+      try {
+        return (await voiceBuffer.fetchClip(url)) as {url: string; durationMs: number};
+      } catch (error) {
+        const code = Number((error as {code?: string}).code?.replace('HTTP_', ''));
+        if (code === 404) job = undefined;
+        if (code) throw new NetworkHttpError('Không tải được đoạn nghe.', code === 404 || code === 416 ? 503 : code);
+        throw error;
+      }
     },
     'generation',
     signal,
@@ -314,36 +328,51 @@ export const tts = {
         let chapter: NarrationChapter | undefined = firstChapter;
         let chapterNumber = 0;
         let lastRequestAt = 0;
+        const durations: number[] = [];
         while (chapter && !controller.signal.aborted) {
           narrationChapters.set(chapter.chapterId, chapter);
           const segments = createSpeechSegments(chapter.content, 300).filter(
             segment => chapterNumber > 0 || segment.end > startOffset,
           );
           for (const segment of segments) {
+            if (voiceBuffer && started) {
+              let threshold = 120000;
+              while (!controller.signal.aborted) {
+                const status: PlaybackStatus = await player.getStatus();
+                if (status.state === 'error') throw new Error(status.errorMessage || 'Lỗi phát âm thanh.');
+                const queued = status.queuedSegments ?? 0;
+                durations.splice(0, Math.max(0, durations.length - queued));
+                const remaining = durations.reduce((sum, ms) => sum + ms, 0) + Math.max(0, status.durationMs - status.positionMs);
+                if (remaining < threshold) break;
+                threshold = 90000;
+                await waitForNetwork(1000, controller.signal);
+              }
+            }
             // Cached jobs can resolve instantly; stay below the API's 60/minute limit.
             const delay = 1100 - (Date.now() - lastRequestAt);
             if (delay > 0) await player.waitForAudio(delay);
             if (controller.signal.aborted) break;
             lastRequestAt = Date.now();
-            const url = await audio(
+            const {url, durationMs} = await audio(
               segment.text,
               chapter,
               selectedVoice,
               controller.signal,
             );
             if (controller.signal.aborted) break;
+            if (voiceBuffer) durations.push(durationMs);
             const item = {url, chapter, start: segment.start, end: segment.end};
             if (!started) {
               initial.push(item);
               // Start with two generated segments rather than an empty buffer.
-              if (initial.length >= 2) await flushInitial();
+              if (voiceBuffer || initial.length >= 2) await flushInitial();
             } else await enqueue(item);
           }
           if (controller.signal.aborted) break;
           if (!started && initial.length) await flushInitial();
           // Generate the whole current and following chapter; extend again when
           // playback approaches the end of that following chapter.
-          if (chapterNumber > 0) await waitUntilNearEnd(chapter);
+          if (!voiceBuffer && chapterNumber > 0) await waitUntilNearEnd(chapter);
           if (controller.signal.aborted) break;
           const finishedChapterId: string = chapter.chapterId;
           chapter = await retryVoiceNetwork(
@@ -397,7 +426,19 @@ export const tts = {
     clearNarration();
   },
   async getVoices() {
-    return (await request<{voices: CitVoice[]}>('/tts/voices')).voices;
+    const storage = require('@react-native-async-storage/async-storage').default;
+    const key = 'cit-pc-voices-v1';
+    const refresh = async () => {
+      const {voices} = await request<{voices: CitVoice[]}>('/tts/voices');
+      await storage.setItem(key, JSON.stringify(voices));
+      return voices;
+    };
+    const cached = await storage.getItem(key);
+    if (cached) {
+      void refresh().catch(() => undefined);
+      try { return JSON.parse(cached) as CitVoice[]; } catch {}
+    }
+    return refresh();
   },
   async getStatus(): Promise<PlaybackStatus> {
     if (preparing) {
@@ -437,6 +478,7 @@ export const tts = {
     clearNarration();
     preparing = false;
     await player?.stop();
+    voiceBuffer?.clear();
     state = 'idle';
     emitRecovery('all', 0);
   },
