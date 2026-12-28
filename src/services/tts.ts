@@ -4,7 +4,8 @@ import {
   PermissionsAndroid,
   Platform,
 } from 'react-native';
-import {API_CONFIG} from '../config';
+import {API_CONFIG, VOICE_ACTIVATION_ZALO} from '../config';
+import {getAuthToken} from './storage';
 import {createSpeechSegments} from './progress';
 import {
   isRetryableNetworkError,
@@ -29,6 +30,9 @@ type PlaybackStatus = {
   segmentStart?: number;
   segmentEnd?: number;
   queuedSegments?: number;
+  sleepMinutes?: number;
+  sleepSecondsLeft?: number;
+  sleepExpired?: boolean;
   errorMessage?: string;
 };
 export type VoiceRecovery = {
@@ -48,6 +52,24 @@ type VoiceJob = {
 };
 const player = NativeModules.CitVoice;
 const voiceBuffer = NativeModules.VoiceBuffer;
+export const activationMessage = `Hãy liên hệ Zalo ${VOICE_ACTIVATION_ZALO} để kích hoạt tài khoản.`;
+const loginMessage = 'Vui lòng đăng nhập để nghe truyện.';
+
+function voiceError(message: string, status: number, signal?: AbortSignal) {
+  if (!signal?.aborted && (status === 401 || status === 403)) {
+    DeviceEventEmitter.emit('cit-voice-access-denied', status);
+  }
+  if (status === 401) return new NetworkHttpError(loginMessage, status);
+  if (status === 403) return new NetworkHttpError(activationMessage, status);
+  return new NetworkHttpError(message, status);
+}
+
+async function voiceToken(signal?: AbortSignal) {
+  const token = await getAuthToken();
+  throwIfAborted(signal);
+  if (!token) throw voiceError(loginMessage, 401, signal);
+  return token;
+}
 let state: TtsState = 'idle';
 let rate = 0.5,
   pitch = 1,
@@ -131,6 +153,7 @@ async function request<T>(
   body?: object,
   signal?: AbortSignal,
 ): Promise<T> {
+  const token = await voiceToken(signal);
   const controller = new AbortController();
   const cancel = () => controller.abort();
   signal?.addEventListener('abort', cancel);
@@ -141,7 +164,10 @@ async function request<T>(
   try {
     const response = await fetch(`${API_CONFIG.baseUrl}${path}`, {
       method: body ? 'POST' : 'GET',
-      headers: {'Content-Type': 'application/json'},
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
@@ -149,9 +175,10 @@ async function request<T>(
     if (!value && response.ok)
       throw new NetworkHttpError('Phản hồi giọng đọc bị gián đoạn.', 502);
     if (!response.ok || !value.success) {
-      throw new NetworkHttpError(
+      throw voiceError(
         value?.message || 'Không kết nối được dịch vụ giọng đọc CIT.',
         response.ok ? 400 : response.status,
+        signal,
       );
     }
     return value.data as T;
@@ -160,17 +187,27 @@ async function request<T>(
     signal?.removeEventListener('abort', cancel);
   }
 }
+// Attach rejection handlers as soon as speculative work starts. Errors are
+// delivered at their playback position, even if a later clip finishes first.
+function settle<T>(work: Promise<T>) {
+  return work.then(
+    value => ({ok: true as const, value}),
+    error => ({ok: false as const, error}),
+  );
+}
+
 async function audio(
   text: string,
   metadata: TtsMetadata,
   selectedVoice: string,
   signal?: AbortSignal,
+  submitted?: VoiceJob,
 ) {
   if (!metadata.chapterId) {
     throw new Error('Không xác định được chương cần nghe.');
   }
-  let job: VoiceJob | undefined;
-  let started = 0;
+  let job = submitted;
+  let started = Date.now();
   return retryVoiceNetwork(
     async () => {
       if (!job) {
@@ -224,15 +261,28 @@ async function audio(
           throw error;
         }
       }
+      if (!job.audio_url?.startsWith('/tts/audio/')) {
+        throw new Error('Đường dẫn âm thanh không hợp lệ.');
+      }
       const url = `${API_CONFIG.baseUrl}${job.audio_url}`;
       if (!voiceBuffer) return {url, durationMs: 0};
-      throwIfAborted(signal);
+      const token = await voiceToken(signal);
       try {
-        return (await voiceBuffer.fetchClip(url)) as {url: string; durationMs: number};
+        return (await voiceBuffer.fetchClip(url, token)) as {
+          url: string;
+          durationMs: number;
+        };
       } catch (error) {
-        const code = Number((error as {code?: string}).code?.replace('HTTP_', ''));
+        const code = Number(
+          (error as {code?: string}).code?.replace('HTTP_', ''),
+        );
         if (code === 404) job = undefined;
-        if (code) throw new NetworkHttpError('Không tải được đoạn nghe.', code === 404 || code === 416 ? 503 : code);
+        if (code)
+          throw voiceError(
+            'Không tải được đoạn nghe.',
+            code === 404 || code === 416 ? 503 : code,
+            signal,
+          );
         throw error;
       }
     },
@@ -242,6 +292,17 @@ async function audio(
 }
 
 export const tts = {
+  async checkAccess(signal?: AbortSignal) {
+    const access = await request<{isactive: boolean}>(
+      '/tts/access',
+      undefined,
+      signal,
+    );
+    if (access?.isactive !== true) throw voiceError(activationMessage, 403);
+  },
+  subscribeAccessDenied(listener: (status: 401 | 403) => void) {
+    return DeviceEventEmitter.addListener('cit-voice-access-denied', listener);
+  },
   retryChapter<T>(operation: () => Promise<T>, signal?: AbortSignal) {
     return retryVoiceNetwork(operation, 'chapter', signal);
   },
@@ -297,6 +358,7 @@ export const tts = {
         item.chapter.title || 'Đang đọc truyện',
         item.chapter.subtitle || 'Mặc Thư Các',
         item.chapter.coverUrl || '',
+        voiceBuffer ? null : await voiceToken(controller.signal),
       );
     };
     const flushInitial = async () => {
@@ -328,51 +390,103 @@ export const tts = {
         let chapter: NarrationChapter | undefined = firstChapter;
         let chapterNumber = 0;
         let lastRequestAt = 0;
-        const durations: number[] = [];
+
         while (chapter && !controller.signal.aborted) {
           narrationChapters.set(chapter.chapterId, chapter);
           const segments = createSpeechSegments(chapter.content, 300).filter(
             segment => chapterNumber > 0 || segment.end > startOffset,
           );
-          for (const segment of segments) {
-            if (voiceBuffer && started) {
-              let threshold = 120000;
-              while (!controller.signal.aborted) {
-                const status: PlaybackStatus = await player.getStatus();
-                if (status.state === 'error') throw new Error(status.errorMessage || 'Lỗi phát âm thanh.');
-                const queued = status.queuedSegments ?? 0;
-                durations.splice(0, Math.max(0, durations.length - queued));
-                const remaining = durations.reduce((sum, ms) => sum + ms, 0) + Math.max(0, status.durationMs - status.positionMs);
-                if (remaining < threshold) break;
-                threshold = 90000;
-                await waitForNetwork(1000, controller.signal);
+          if (voiceBuffer) {
+            // Two batches in flight: while Android downloads the first, the GPU
+            // can already synthesize the second. Only the ordered consumer enqueues.
+            const launch = async (offset: number) => {
+              const group = segments.slice(offset, offset + 4);
+              const current = chapter!;
+              const jobs = await retryVoiceNetwork(
+                () =>
+                  request<VoiceJob[]>(
+                    '/tts/jobs/batch',
+                    {
+                      chapter_id: current.chapterId,
+                      voice_id: selectedVoice || undefined,
+                      audio_format: 'aac',
+                      texts: group.map(segment => segment.text),
+                    },
+                    controller.signal,
+                  ),
+                'generation',
+                controller.signal,
+              );
+              if (jobs.length !== group.length)
+                throw new Error('Máy chủ trả thiếu đoạn nghe.');
+              return group.map((segment, index) =>
+                settle(
+                  audio(
+                    segment.text,
+                    current,
+                    selectedVoice,
+                    controller.signal,
+                    jobs[index],
+                  ).then(({url}) => ({
+                    url,
+                    chapter: current,
+                    start: segment.start,
+                    end: segment.end,
+                  })),
+                ),
+              );
+            };
+            const pending = [];
+            let offset = 0;
+            while (offset < segments.length || pending.length) {
+              throwIfAborted(controller.signal);
+              while (offset < segments.length && pending.length < 2) {
+                pending.push(settle(launch(offset)));
+                offset += 4;
+              }
+              const group = await pending.shift()!;
+              if (!group.ok) throw group.error;
+              for (const clip of group.value) {
+                const item = await clip;
+                if (!item.ok) throw item.error;
+                throwIfAborted(controller.signal);
+                if (!started) {
+                  initial.push(item.value);
+                  await flushInitial();
+                } else await enqueue(item.value);
               }
             }
-            // Cached jobs can resolve instantly; stay below the API's 60/minute limit.
-            const delay = 1100 - (Date.now() - lastRequestAt);
-            if (delay > 0) await player.waitForAudio(delay);
-            if (controller.signal.aborted) break;
-            lastRequestAt = Date.now();
-            const {url, durationMs} = await audio(
-              segment.text,
-              chapter,
-              selectedVoice,
-              controller.signal,
-            );
-            if (controller.signal.aborted) break;
-            if (voiceBuffer) durations.push(durationMs);
-            const item = {url, chapter, start: segment.start, end: segment.end};
-            if (!started) {
-              initial.push(item);
-              // Start with two generated segments rather than an empty buffer.
-              if (voiceBuffer || initial.length >= 2) await flushInitial();
-            } else await enqueue(item);
-          }
+          } else
+            for (const segment of segments) {
+              // Cached jobs can resolve instantly; stay below the API's 60/minute limit.
+              const delay = 1100 - (Date.now() - lastRequestAt);
+              if (delay > 0) await player.waitForAudio(delay);
+              if (controller.signal.aborted) break;
+              lastRequestAt = Date.now();
+              const {url} = await audio(
+                segment.text,
+                chapter,
+                selectedVoice,
+                controller.signal,
+              );
+              if (controller.signal.aborted) break;
+              const item = {
+                url,
+                chapter,
+                start: segment.start,
+                end: segment.end,
+              };
+              if (!started) {
+                initial.push(item);
+                // Start with two generated segments rather than an empty buffer.
+                if (initial.length >= 2) await flushInitial();
+              } else await enqueue(item);
+            }
           if (controller.signal.aborted) break;
           if (!started && initial.length) await flushInitial();
           // Generate the whole current and following chapter; extend again when
           // playback approaches the end of that following chapter.
-          if (!voiceBuffer && chapterNumber > 0) await waitUntilNearEnd(chapter);
+          if (chapterNumber > 0) await waitUntilNearEnd(chapter);
           if (controller.signal.aborted) break;
           const finishedChapterId: string = chapter.chapterId;
           chapter = await retryVoiceNetwork(
@@ -387,8 +501,9 @@ export const tts = {
           if (!started) resolveStart(false);
         } else resolveStart(false);
       } catch (error) {
-        if (controller.signal.aborted || serial !== generation)
-          resolveStart(false);
+        const cancelled = controller.signal.aborted || serial !== generation;
+        controller.abort();
+        if (cancelled) resolveStart(false);
         else if (!started) rejectStart(error);
         else {
           await player.finishQueue();
@@ -426,7 +541,8 @@ export const tts = {
     clearNarration();
   },
   async getVoices() {
-    const storage = require('@react-native-async-storage/async-storage').default;
+    const storage =
+      require('@react-native-async-storage/async-storage').default;
     const key = 'cit-pc-voices-v1';
     const refresh = async () => {
       const {voices} = await request<{voices: CitVoice[]}>('/tts/voices');
@@ -436,19 +552,23 @@ export const tts = {
     const cached = await storage.getItem(key);
     if (cached) {
       void refresh().catch(() => undefined);
-      try { return JSON.parse(cached) as CitVoice[]; } catch {}
+      try {
+        return JSON.parse(cached) as CitVoice[];
+      } catch {}
     }
     return refresh();
   },
+  async setSleepTimer(minutes: number) {
+    await player.setSleepTimer(minutes);
+  },
   async getStatus(): Promise<PlaybackStatus> {
-    if (preparing) {
-      return {state: 'loading', positionMs: 0, durationMs: 0};
-    }
     const result: PlaybackStatus = (await player?.getStatus()) || {
       state: 'idle',
       positionMs: 0,
       durationMs: 0,
     };
+    if (preparing && result.state !== 'paused')
+      return {...result, state: 'loading'};
     if (
       result.state === 'paused' ||
       result.state === 'playing' ||

@@ -29,18 +29,21 @@ export class CatalogCache {
 }
 
 export class ChapterMetrics {
+  invalidate() { this.snapshot=undefined; this.inflight=undefined; }
   constructor(load,{now=Date.now}={}) { this.load=load; this.now=now; this.snapshot=undefined; this.inflight=undefined; this.lastUsed=-Infinity; }
   refresh() {
     if (this.inflight) return this.inflight;
     const asOf=this.now();
-    this.inflight=Promise.resolve().then(this.load).then(rows=>{
+    const work=Promise.resolve().then(this.load).then(rows=>{
       if (this.now()-asOf>=CATALOG_TTL_MS) throw Object.assign(new Error('Chapter metrics refresh exceeded freshness limit'),{status:503});
       const snapshot={asOf,values:new Map(rows.map(row=>[Number(row.novel_id),{
         chapter_count:Number(row.chapter_count),latest_index:Number(row.latest_index || 0),
       }]))};
-      this.snapshot=snapshot; return snapshot;
-    }).finally(()=>{this.inflight=undefined;});
-    return this.inflight;
+      if(this.inflight===work) this.snapshot=snapshot;
+      return snapshot;
+    }).finally(()=>{if(this.inflight===work) this.inflight=undefined;});
+    this.inflight=work;
+    return work;
   }
   get() {
     this.lastUsed=this.now();

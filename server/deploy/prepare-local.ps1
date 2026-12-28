@@ -20,6 +20,8 @@ credentials-file: $credentialYamlPath
 ingress:
   - hostname: $Hostname
     service: http://127.0.0.1:8787
+  - hostname: doctruyen.nexflow.click
+    service: http://127.0.0.1:8787
   - service: http_status:404
 "@ | Set-Content -LiteralPath (Join-Path $runtimeRoot 'tunnel.yml') -Encoding UTF8
 

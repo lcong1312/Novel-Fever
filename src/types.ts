@@ -3,6 +3,7 @@ export type Book = {
   slug?: string;
   title: string;
   author?: string;
+  source?: string;
   authorId?: string;
   translator?: string;
   coverUrl?: string;
@@ -47,6 +48,8 @@ export type Chapter = {
 export type User = {
   id: string;
   name: string;
+  isactive?: boolean;
+  role?: 0 | 1;
   email?: string;
   phone?: string;
   avatar?: string;
@@ -221,6 +224,7 @@ export type Screen =
   | {name: 'ticket'; ticketId?: string}
   | {name: 'transactions'}
   | {name: 'loginSessions'}
+  | {name: 'epubList'}
   | {name: 'publicProfile'; userId: string}
   | {name: 'fans'; bookId?: string}
   | {name: 'redeem'}

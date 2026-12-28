@@ -1,13 +1,14 @@
 import React from 'react';
 import {AppIcon, type IconName} from './Icon';
 export {AppIcon} from './Icon';
-import {Image, Pressable, ScrollView, Text, View} from 'react-native';
+import {Pressable, ScrollView, Text, View} from 'react-native';
+import {BookCover} from './BookCover';
+export {BookCover} from './BookCover';
 import type {Book, ReaderSettings, Screen} from '../types';
 import {styles} from './styles';
 
 export const APP_ICON = require('../assets/app-icon.png');
 export const GOOGLE_ICON = require('../assets/google.png');
-export const NO_IMAGE = require('../assets/no-image.jpg');
 
 export const sleep = (ms: number) =>
   new Promise(resolve => setTimeout(resolve, ms));
@@ -44,16 +45,6 @@ export function compact(value?: number) {
 
 export function snippet(value = '', max = 92) {
   return value.length > max ? `${value.slice(0, max).trim()}...` : value;
-}
-
-export function coverSource(book?: Book) {
-  return book?.coverUrl ? {uri: book.coverUrl} : APP_ICON;
-}
-
-export function bannerSource(book?: Book) {
-  return book?.bannerUrl || book?.coverUrl
-    ? {uri: book.bannerUrl || book.coverUrl}
-    : NO_IMAGE;
 }
 
 export function TopAction({
@@ -144,9 +135,12 @@ export function HorizontalCovers({
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
       {books.slice(0, 20).map((book, index) => (
-        <Pressable key={`${book.id}-${index}`} onPress={() => onOpen(book)}>
-          <Image
-            source={coverSource(book)}
+        <Pressable
+          key={`${book.id}-${index}`}
+          accessibilityLabel={book.title}
+          onPress={() => onOpen(book)}>
+          <BookCover
+            book={book}
             style={[
               styles.tinyCover,
               selectedBookId === book.id && styles.tinyCoverActive,

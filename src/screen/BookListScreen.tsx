@@ -2,7 +2,6 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   Modal,
   FlatList,
-  Image,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -14,7 +13,7 @@ import {usePagedBooks} from '../services/usePagedBooks';
 import {ListRefreshFeedback, ListMoreFeedback} from './PagedListFeedback';
 import {getAnyScreenCache, setScreenCache} from '../services/screenCache';
 import type {Screen} from '../types';
-import {AppIcon, coverSource, TopAction} from './common';
+import {AppIcon, BookCover, TopAction} from './common';
 import {styles} from './styles';
 import {useNavigation} from '../services/NavigationContext';
 import {LoadingState, EmptyState} from './LoadingState';
@@ -211,7 +210,7 @@ export function BookListScreen({
                 },
               })
             }>
-            <Image source={coverSource(book)} style={styles.bookListCover} />
+            <BookCover book={book} style={styles.bookListCover} />
             <View style={styles.bookListInfo}>
               <Text style={styles.bookListTags} numberOfLines={1}>
                 {(book.categories || [])

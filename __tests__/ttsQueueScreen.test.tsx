@@ -37,6 +37,7 @@ jest.mock('../src/services/storage', () => {
   ];
   return {
     ...actual,
+    getAuthToken: jest.fn(async () => 'queue-session'),
     getSettings: jest.fn(async () => actual.defaultSettings),
     getOfflineBooks: jest.fn(async () => [{id: 'book', title: 'Tên truyện'}]),
     getOfflineChapter: jest.fn(async (id: string) =>
@@ -49,10 +50,13 @@ jest.mock('../src/services/storage', () => {
 });
 jest.mock('../src/services/tts', () => ({
   tts: {
+    checkAccess: jest.fn(async () => undefined),
+    subscribeAccessDenied: jest.fn(() => ({remove: jest.fn()})),
     state: 'playing',
     voiceId: '',
     stop: jest.fn(async () => undefined),
     setVoice: jest.fn(),
+    setSleepTimer: jest.fn(async () => undefined),
     setRate: jest.fn(),
     setPitch: jest.fn(),
     isBatteryOptimizationDisabled: jest.fn(async () => true),

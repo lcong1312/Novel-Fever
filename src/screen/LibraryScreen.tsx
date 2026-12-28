@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Alert,
-  Image,
   Pressable,
   SafeAreaView,
   FlatList,
@@ -36,7 +35,7 @@ import {
   saveProgressEntries,
 } from '../services/storage';
 import type {Book, ReadingProgress, Screen} from '../types';
-import {AppIcon, BottomNav, coverSource} from './common';
+import {AppIcon, BookCover, BottomNav} from './common';
 import {EmptyState, LoadingState} from './LoadingState';
 import {styles} from './styles';
 
@@ -279,7 +278,7 @@ export function LibraryScreen({
     if (current) {
       return `Đã đọc ${current}`;
     }
-    return total ? `Đã đọc 1/${total}` : 'Đã đọc 1';
+    return total ? `${total} chương` : 'Chưa đọc';
   }
 
   return (
@@ -347,9 +346,9 @@ export function LibraryScreen({
                   initialChapterId: chapterId,
                 });
               }}>
-              <Image source={coverSource(book)} style={styles.libraryCover} />
+              <BookCover book={book} style={styles.libraryCover} />
               <View style={styles.libraryInfo}>
-                <Text style={styles.listTitle}>{book.title}</Text>
+                <Text style={styles.listTitle} numberOfLines={2}>{book.title}</Text>
                 <Text style={styles.summary} numberOfLines={1}>
                   {readingLabel(book)}
                 </Text>

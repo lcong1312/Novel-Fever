@@ -2,7 +2,6 @@ import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   Modal,
   Platform,
   Pressable,
@@ -40,29 +39,40 @@ import {
   type NarrationChapter,
 } from '../services/tts';
 import type {Book, Chapter, ReaderSettings, Screen} from '../types';
-import {AppIcon, coverSource} from './common';
+import {AppIcon, BookCover} from './common';
 import {ChapterDrawer} from './ChapterDrawer';
 import {LoadingState} from './LoadingState';
+import {VoiceAccess} from './VoiceAccess';
 import {saveReadingProgress} from '../services/readingSync';
 import {styles} from './styles';
 import {useNavigation, useScreenBack} from '../services/NavigationContext';
 
 const TTS_VOICE_KEY = 'novelfever.citVoice';
 
-export function TtsScreen({
-  bookId,
-  chapterId: initialChapterId,
-  backScreen,
-  startPlaying = false,
-  startTextOffset,
-}: {
+type TtsProps = {
   bookId: string;
   chapterId: string;
   setScreen: (screen: Screen) => void;
   backScreen?: Screen;
   startPlaying?: boolean;
   startTextOffset?: number;
-}) {
+};
+
+export function TtsScreen(props: TtsProps) {
+  return (
+    <VoiceAccess setScreen={props.setScreen}>
+      <TtsPlayer {...props} />
+    </VoiceAccess>
+  );
+}
+
+function TtsPlayer({
+  bookId,
+  chapterId: initialChapterId,
+  backScreen,
+  startPlaying = false,
+  startTextOffset,
+}: TtsProps) {
   const {replace, returnToReader} = useNavigation();
   const [chapterId, setActiveChapterId] = useState(initialChapterId);
   const [book, setBook] = useState<Book>();
@@ -97,7 +107,7 @@ export function TtsScreen({
   const persistPositionRef = useRef<() => Promise<void>>();
   const [playPending, setPlayPending] = useState(false);
   const playPendingRef = useRef(false);
-  const sleepPauseRef = useRef<() => Promise<void>>();
+  const sleepExpiredRef = useRef(false);
   const drawerSelectRef = useRef<(item: Chapter) => void>();
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
   const selectDrawerChapter = useCallback(
@@ -108,6 +118,7 @@ export function TtsScreen({
   useEffect(() => {
     setActiveChapterId(initialChapterId);
     return () => {
+      tts.setSleepTimer(0).catch(() => undefined);
       tts.stop().catch(() => undefined);
     };
   }, [bookId, initialChapterId]);
@@ -296,6 +307,14 @@ export function TtsScreen({
       if (!alive) {
         return;
       }
+      if (status.sleepMinutes !== undefined) {
+        setSleepMinutes(status.sleepMinutes);
+        setSleepLeft(status.sleepSecondsLeft || 0);
+        if (status.sleepExpired && !sleepExpiredRef.current) {
+          setMessage('Đã đến giờ hẹn, truyện đã tạm dừng.');
+        }
+        sleepExpiredRef.current = Boolean(status.sleepExpired);
+      }
       setPlayPending(status.state === 'loading' || transitioningRef.current);
       if (status.chapterId) {
         const segmentKey = `${status.chapterId}:${status.segmentStart}`;
@@ -397,26 +416,6 @@ export function TtsScreen({
       void save();
     };
   }, [bookId, chapterId, state]);
-
-  const sleepTimerActive = sleepLeft > 0;
-  useEffect(() => {
-    if (!sleepTimerActive) {
-      return;
-    }
-    const timer = setInterval(() => {
-      setSleepLeft(value => Math.max(0, value - 1));
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [sleepTimerActive]);
-
-  useEffect(() => {
-    if (sleepMinutes <= 0 || sleepLeft !== 0) {
-      return;
-    }
-    sleepPauseRef.current?.().catch(err => {
-      console.error('Error pausing TTS after sleep timer:', err);
-    });
-  }, [sleepLeft, sleepMinutes]);
 
   async function playFrom(nextOffset = textOffset) {
     if (transitioningRef.current) {
@@ -571,9 +570,12 @@ export function TtsScreen({
         setState('paused');
         return;
       }
-      if (state === 'paused' && (await tts.resume())) {
-        setState('playing');
-        return;
+      if (state === 'paused') {
+        await tts.checkAccess();
+        if (await tts.resume()) {
+          setState('playing');
+          return;
+        }
       }
       await playFrom(textOffset);
     } catch (err) {
@@ -589,19 +591,6 @@ export function TtsScreen({
       setPlayPending(false);
     }
   }
-
-  async function pauseForSleep() {
-    try {
-      await tts.pause();
-      await persistTtsPosition();
-      setState(value => (value === 'playing' ? 'paused' : value));
-      setSleepMinutes(0);
-      setMessage('Đã đến giờ hẹn, truyện đã tạm dừng.');
-    } catch (err) {
-      console.error('Error pausing TTS:', err);
-    }
-  }
-  sleepPauseRef.current = pauseForSleep;
 
   function openChapter(nextChapter?: Chapter, autoplay = false) {
     if (!nextChapter) {
@@ -656,19 +645,14 @@ export function TtsScreen({
     setSleepInputOpen(true);
   }
 
-  function confirmSleepTimer() {
-    const minutes = Math.max(0, Math.min(999, Number(sleepDraft) || 0));
+  async function applySleepTimer(minutes: number) {
     setSleepInputOpen(false);
-    setSleepMinutes(minutes);
-    setSleepLeft(minutes * 60);
-    setMessage(minutes ? `Sẽ tạm dừng sau ${minutes} phút.` : '');
-  }
-
-  function cancelSleepTimer() {
-    setSleepInputOpen(false);
-    setSleepMinutes(0);
-    setSleepLeft(0);
-    setMessage('');
+    try {
+      await tts.setSleepTimer(minutes);
+      setMessage(minutes ? `Sẽ tạm dừng sau ${minutes} phút.` : '');
+    } catch {
+      setMessage('Không đặt được hẹn giờ. Vui lòng thử lại.');
+    }
   }
 
   function formatSleepLeft() {
@@ -736,7 +720,7 @@ export function TtsScreen({
         <Text style={styles.ttsChapterTitle} numberOfLines={2}>
           {chapter?.title || 'Đang tải chương'}
         </Text>
-        <Image source={coverSource(book)} style={styles.ttsCover} />
+        <BookCover book={book} style={styles.ttsCover} />
 
         <View style={styles.ttsTransport}>
           <Pressable
@@ -829,7 +813,9 @@ export function TtsScreen({
         {message ? <Text style={styles.ttsMessage}>{message}</Text> : null}
         {recoveryAttempt > 0 ? (
           <Text style={styles.ttsMessage}>
-            {recoveryAttempt > 5 ? 'Đang chờ kết nối tới PC…' : `Mất kết nối, đang thử lại ${recoveryAttempt}/5…`}
+            {recoveryAttempt > 5
+              ? 'Đang chờ kết nối tới PC…'
+              : `Mất kết nối, đang thử lại ${recoveryAttempt}/5…`}
           </Text>
         ) : null}
 
@@ -1058,7 +1044,7 @@ export function TtsScreen({
               {sleepMinutes ? (
                 <Pressable
                   style={styles.ttsSleepClearButton}
-                  onPress={cancelSleepTimer}>
+                  onPress={() => applySleepTimer(0)}>
                   <Text style={styles.ttsSleepClearText}>Hủy hẹn giờ</Text>
                 </Pressable>
               ) : null}
@@ -1070,7 +1056,9 @@ export function TtsScreen({
                 </Pressable>
                 <Pressable
                   style={styles.ttsSleepConfirmButton}
-                  onPress={confirmSleepTimer}>
+                  onPress={() =>
+                    applySleepTimer(Math.min(999, Number(sleepDraft) || 0))
+                  }>
                   <Text style={styles.ttsSleepConfirmText}>Đồng ý</Text>
                 </Pressable>
               </View>

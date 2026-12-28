@@ -1,6 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type {Book} from '../types';
-import {getAnyScreenCache, setScreenCache} from './screenCache';
+import {
+  clearScreenCache,
+  getAnyScreenCache,
+  setScreenCache,
+} from './screenCache';
 import {catalogExpiresAt} from './catalogFreshness';
 
 export type ExploreSection = 'books' | 'featured' | 'suggested';
@@ -20,6 +24,14 @@ const limits: Record<ExploreSection, number> = {
   suggested: 6,
 };
 let writes = Promise.resolve();
+
+export function clearExploreSnapshot() {
+  clearScreenCache(KEY);
+  writes = writes
+    .catch(() => undefined)
+    .then(() => AsyncStorage.removeItem(KEY));
+  return writes;
+}
 
 export function getExploreSnapshot(): ExploreSnapshot {
   return getAnyScreenCache<ExploreSnapshot>(KEY) || {};

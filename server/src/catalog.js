@@ -7,19 +7,31 @@ import {assert, bookId, chapterId, filter, id, ok, pageOf, pagination} from './u
 
 export const catalog = Router();
 
+export function invalidateImportedCatalog() {
+  publicCatalogCache.invalidate();
+  chapterMetrics.invalidate();
+  latestMetrics.invalidate();
+}
+
 const chapterStats = `(SELECT COUNT(*) FROM chapters c FORCE INDEX(idx_novel) WHERE c.novel_id=n.id) AS chapter_count,
     (SELECT c.pos FROM chapters c WHERE c.novel_id=n.id ORDER BY c.pos DESC LIMIT 1) AS latest_index`;
 // Bound server-side execution too: a disconnected client must not leave an
 // abandoned full-index scan competing with the next refresh (MariaDB 10.4).
+// Range filters and count sorting need only the narrower novel_id index.
+// Keep count and MAX(pos) in one snapshot when sorting by the actual last position.
 const chapterMetrics=new ChapterMetrics(()=>query(`SET STATEMENT max_statement_time=15 FOR
+  SELECT novel_id,COUNT(*) AS chapter_count FROM chapters FORCE INDEX(idx_novel) GROUP BY novel_id`));
+const latestMetrics=new ChapterMetrics(()=>query(`SET STATEMENT max_statement_time=15 FOR
   SELECT novel_id,COUNT(*) AS chapter_count,MAX(pos) AS latest_index
   FROM chapters FORCE INDEX(uq_novel_pos) GROUP BY novel_id`));
 export function startCatalogMaintenance() {
   // A full-catalog chapter sort/filter needs a snapshot; ordinary lists never do.
   // Stop refreshing it after that feature has been idle to avoid constant disk scans.
   const refresh=()=>{
-    if (chapterMetrics.snapshot && Date.now()-chapterMetrics.lastUsed<60000)
-      void chapterMetrics.refresh().catch(error=>console.error('Chapter metrics refresh:',error.code || error.message));
+    for (const metrics of [chapterMetrics,latestMetrics]) {
+      if (metrics.snapshot && Date.now()-metrics.lastUsed<60000)
+        void metrics.refresh().catch(error=>console.error('Chapter metrics refresh:',error.code || error.message));
+    }
   };
   const timer=setInterval(refresh,20000); timer.unref();
   return ()=>clearInterval(timer);
@@ -27,7 +39,7 @@ export function startCatalogMaintenance() {
 // Hydration runs only AFTER the small page of IDs has been selected.
 export async function getNovelsByIds(ids,{card=false}={}) {
   if (!ids.length) return new Map();
-  const rows=await query(`SELECT n.id,n.slug,n.title,n.author,n.cover,n.cover_path,n.translated_pct,n.status,n.genres,n.last_sync,n.added_at,
+  const rows=await query(`SELECT n.id,n.slug,n.title,n.author,n.source,n.cover,n.cover_path,n.translated_pct,n.status,n.genres,n.last_sync,n.added_at,
     ${card ? 'LEFT(n.description,300) AS description_preview' : 'n.description'},
     ${chapterStats},
     COALESCE(s.views,0) AS view_count,COALESCE(s.votes,0) AS vote_count,
@@ -37,8 +49,8 @@ export async function getNovelsByIds(ids,{card=false}={}) {
   return new Map(rows.map(row=>[Number(row.id),row]));
 }
 export function normalizeBook(row) {
-  return {id:bookId(row.id),slug:row.slug,name:row.title,title:row.title,
-    author:{id:row.author,name:row.author},author_name:row.author,cover:coverUrl(row),
+  return {id:bookId(row.id),slug:row.slug,name:row.title,title:row.title,source:row.source,
+    author:{id:row.author,name:row.author},author_name:row.author,cover:coverUrl(row),has_local_cover:Boolean(localCover(row.cover_path)),
     ...('description_preview' in row ? {description_preview:row.description_preview || ''} : {description:row.description || ''}),
     status_name:row.status || 'Chưa phân loại',status:!row.status ? null : /hoàn|hoan|complete/i.test(row.status) ? 2 : /dừng|dung|pause/i.test(row.status) ? 3 : 1,
     kind:({'Chuyển ngữ':1,'Sáng tác':2})[kindOf(row)],kind_name:kindOf(row),
@@ -67,6 +79,9 @@ async function loadList(req) {
   const requestedAt=Date.now();
   const paging = pageOf(req);
   const conditions = []; const args = [];
+  if (req.query.readable === '1') {
+    conditions.push('EXISTS (SELECT 1 FROM chapters c WHERE c.novel_id=n.id)');
+  }
   const keyword = filter(req,'keyword');
   if (keyword) {
     conditions.push('(n.title LIKE ? OR n.author LIKE ?)');
@@ -107,7 +122,8 @@ async function loadList(req) {
   const sorts = {'-new_chap_at':'n.last_sync DESC,n.id DESC','-created_at':'n.added_at DESC,n.id DESC',
     '-published_at':'n.added_at DESC,n.id DESC','-view_count':'COALESCE(s.views,0) DESC,n.id DESC',
     '-vote_count':'COALESCE(s.votes,0) DESC,n.id DESC',name:'n.title ASC,n.id ASC','books.name':'n.title ASC,n.id ASC','-id':'n.id DESC'};
-  const rankingSort = {view:'COALESCE(s.views,0)',vote:'COALESCE(s.votes,0)',like:'COALESCE(l.like_count,0)',gift:'COALESCE(s.gifts,0)'}[req.query.type];
+  const rankingSorts = {view:'COALESCE(s.views,0)',vote:'COALESCE(s.votes,0)',like:'COALESCE(l.like_count,0)',gift:'COALESCE(s.gifts,0)'};
+  const rankingSort = Object.hasOwn(rankingSorts,req.query.type) && rankingSorts[req.query.type];
   const isRanking=req.path==='/books/ranking';
   const period="created_at >= UTC_DATE() - INTERVAL 6 DAY";
   const aggregates={
@@ -129,10 +145,11 @@ async function loadList(req) {
   if (['-view_count','-vote_count'].includes(req.query.sort) || isRanking) join+=' LEFT JOIN nf_book_stats s ON n.id=s.novel_id';
   if (isRanking && req.query.type==='like') join+=" LEFT JOIN (SELECT target,COUNT(*) AS like_count FROM nf_records WHERE kind='like' GROUP BY target) l ON l.target=CONCAT('book:macthu-book-',n.id)";
   const countSort=['-chapter_count','-latest_index'].includes(req.query.sort);
-  const order = isRanking && rankingSort ? `${rankingSort} DESC,n.id DESC` : sorts[req.query.sort] || sorts['-new_chap_at'];
+  const order = isRanking && rankingSort ? `${rankingSort} DESC,n.id DESC`
+    : Object.hasOwn(sorts,req.query.sort) ? sorts[req.query.sort] : sorts['-new_chap_at'];
   let ids,total,metrics,validUntil=requestedAt+CATALOG_TTL_MS;
   if (chapterRanges.length || countSort) {
-    metrics=await chapterMetrics.get();
+    metrics=await (req.query.sort==='-latest_index' ? latestMetrics : chapterMetrics).get();
     validUntil=Math.min(validUntil,metrics.asOf+CATALOG_TTL_MS);
     const candidates=await query(`SELECT n.id FROM novels n${join}${where} ORDER BY ${order}`,args);
     let matching=candidates.filter(row=>{
@@ -159,6 +176,13 @@ async function list(req,res) {
   res.json({...result.body,catalog_ttl_ms:Math.max(0,result.validUntil-Date.now())});
 }
 catalog.get(['/books','/books/suggests','/books/ranking','/topboxes'],list);
+catalog.get('/books/featured',async (_req,res)=>{
+  const books=await publicCatalogCache.remember('featured',async()=>{
+    const rows=await getNovelsByIds([19,22,26],{card:true});
+    return [...rows.values()].filter(row=>row.chapter_count>0).map(normalizeBook);
+  });
+  ok(res,books);
+});
 catalog.get('/books/options',async (_req,res)=>{
   const facets=await publicCatalogCache.remember('facets',async()=>catalogFacets(await query('SELECT DISTINCT genres,status,(translated_pct>0) AS translated_pct FROM novels')));
   ok(res,{status:[{id:1,name:'Còn tiếp'},{id:2,name:'Hoàn thành'},{id:3,name:'Tạm dừng'}],kind:[{id:1,name:'Chuyển ngữ'}],type:[{id:'free',name:'Miễn phí'}],facets});
@@ -170,20 +194,50 @@ catalog.get(['/genres','/tags'],async (req,res)=>{
 catalog.get('/covers/:id',async (req,res,next)=>{
   const [row]=await query('SELECT cover,cover_path FROM novels WHERE id=?',[id(req.params.id)]);
   const path=localCover(row?.cover_path);
+  const fallback=()=>res.redirect(302,'/reader-icon.png');
+  if (req.query.local==='1' && !path) return fallback();
   if (!path) return res.sendStatus(404);
   res.set('Cache-Control','public, max-age=86400');
   res.sendFile(path,{root:coverRoot},error=>{
     if (!error) return;
+    if (!res.headersSent && error.status===404 && req.query.local==='1') {
+      res.set('Cache-Control','no-store');
+      return fallback();
+    }
     if (!res.headersSent && error.status===404 && /^https?:\/\//i.test(row.cover)) return res.redirect(row.cover);
     next(error);
   });
 });
+async function recordView(novelId) {
+  await transaction(async connection=>{
+    await query('INSERT INTO nf_book_stats (novel_id,views) VALUES (?,1) ON DUPLICATE KEY UPDATE views=views+1',[novelId],connection);
+    await query('INSERT INTO nf_daily_views (novel_id,day,views) VALUES (?,UTC_DATE(),1) ON DUPLICATE KEY UPDATE views=views+1',[novelId],connection);
+  });
+}
+// The reader URL uses a zero-based position in the sorted table of contents.
+// Select just the indexed ID at that offset, then fetch a single chapter body.
+catalog.get('/reader/books/:book/chapters/:offset',async (req,res)=>{
+  const novelId=id(req.params.book);
+  const offset=req.params.offset;
+  assert(/^(0|[1-9]\d{0,6})$/.test(offset),400,'Vị trí chương không hợp lệ.');
+  const [row]=await query(`SELECT c.id,c.novel_id,c.pos,c.title,c.words,c.fetched_at,c.content,
+    n.title AS book_title,n.author,n.genres,n.cover_path,
+    (SELECT COUNT(*) FROM chapters WHERE novel_id=n.id) AS chapter_count
+    FROM novels n JOIN chapters c ON c.novel_id=n.id
+    WHERE n.id=? AND c.id=(SELECT id FROM chapters WHERE novel_id=? ORDER BY pos LIMIT 1 OFFSET ${Number(offset)})`,
+    [novelId,novelId]);
+  assert(row?.content,404,'Không tìm thấy nội dung chương này.');
+  await recordView(novelId);
+  ok(res,{
+    book:{id:bookId(novelId),title:row.book_title,author_name:row.author,
+      genres:labelsOf(row).map(name=>({name})),chapter_count:Number(row.chapter_count),
+      has_local_cover:Boolean(localCover(row.cover_path))},
+    chapter:{...normalizeChapter(row),content:row.content},
+  });
+});
 catalog.get('/books/:id',async (req,res) => {
   const row = await getNovel(req.params.id);
-  await transaction(async connection=>{
-    await query('INSERT INTO nf_book_stats (novel_id,views) VALUES (?,1) ON DUPLICATE KEY UPDATE views=views+1',[row.id],connection);
-    await query('INSERT INTO nf_daily_views (novel_id,day,views) VALUES (?,UTC_DATE(),1) ON DUPLICATE KEY UPDATE views=views+1',[row.id],connection);
-  });
+  await recordView(row.id);
   const book = normalizeBook(row);
   if (req.user) {
     const [entry] = await query('SELECT following FROM nf_library WHERE user_id=? AND novel_id=?',[req.user.id,row.id]);
@@ -194,11 +248,16 @@ catalog.get('/books/:id',async (req,res) => {
 catalog.get('/chapters',async (req,res) => {
   const novelId = id(filter(req,'book_id'));
   const paging = pageOf(req,1000);
-  const total=await publicCatalogCache.remember(`chapter-count:${novelId}`,async()=>Number((await query('SELECT COUNT(*) AS total FROM chapters WHERE novel_id=?',[novelId]))[0].total));
-  const rows = await query(`SELECT id,novel_id,pos,title,words,fetched_at FROM chapters
-    WHERE novel_id=? ORDER BY pos ASC LIMIT ${paging.limit} OFFSET ${paging.offset}`,[novelId]);
-  const chapters = rows.map(normalizeChapter);
-  ok(res,chapters,{chapters,pagination:pagination(Number(total),paging)});
+  const [total, chapters] = await Promise.all([
+    publicCatalogCache.remember(`chapter-count:${novelId}`,async()=>Number((await query('SELECT COUNT(*) AS total FROM chapters WHERE novel_id=?',[novelId]))[0].total)),
+    publicCatalogCache.remember(`chapter-page:${novelId}:${paging.limit}:${paging.page}`,async()=>{
+      const rows = await query(`SELECT id,novel_id,pos,title,words,fetched_at FROM chapters
+        WHERE novel_id=? ORDER BY pos ASC LIMIT ${paging.limit} OFFSET ${paging.offset}`,[novelId]);
+      return rows.map(normalizeChapter);
+    }),
+  ]);
+  // Keep the historical alias for older apps. New readers only decode one copy.
+  ok(res,chapters,{...(req.query.view==='compact' ? {} : {chapters}),pagination:pagination(total,paging)});
 });
 async function chapterDetail(req,res) {
   const [row] = await query('SELECT id,novel_id,pos,title,words,fetched_at,content FROM chapters WHERE id=?',[id(req.params.id || req.query.chapter_id,'chapter')]);

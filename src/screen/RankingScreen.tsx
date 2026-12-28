@@ -1,7 +1,6 @@
 import React, {useCallback, useEffect, useState} from 'react';
 import {
   FlatList,
-  Image,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -13,7 +12,7 @@ import {usePagedBooks} from '../services/usePagedBooks';
 import {ListRefreshFeedback, ListMoreFeedback} from './PagedListFeedback';
 import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import type {Screen} from '../types';
-import {AppIcon, BottomNav, compact, coverSource} from './common';
+import {AppIcon, BookCover, BottomNav, compact} from './common';
 import {styles} from './styles';
 import {LoadingState, EmptyState} from './LoadingState';
 
@@ -131,10 +130,11 @@ export function RankingScreen({
                 backScreen: {name: 'ranking'},
               })
             }>
-            <Image source={coverSource(book)} style={styles.rankCover} />
+            <BookCover book={book} style={styles.rankCover} />
             <View style={styles.rankingInfo}>
               <Text style={styles.genreText}>
-                #{book.categories?.[0]?.toUpperCase() || 'HUYỀN HUYỄN'}
+                #{book.categories?.[0]?.toUpperCase() ||
+                  (book.source === 'Import Epub' ? 'IMPORT EPUB' : 'HUYỀN HUYỄN')}
               </Text>
               <View style={styles.rankTitleLine}>
                 <Text

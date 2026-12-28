@@ -10,6 +10,8 @@ import type {
 } from '../types';
 import {decryptNovelFeverContent} from './decrypt';
 import {clearAllScreenCaches} from './screenCache';
+import {removeAuthToken, storeAuthToken} from './sessionToken';
+export {getAuthToken} from './sessionToken';
 
 type ChapterPayload = Pick<Chapter, 'content' | 'encryptedContent'>;
 
@@ -34,7 +36,6 @@ const KEYS = {
   progress: 'novelfever.macthu.v1.progress',
   ttsProgress: 'novelfever.macthu.v1.ttsProgress',
   settings: 'novelfever.settings',
-  authToken: 'novelfever.macthu.v1.authToken',
   currentUser: 'novelfever.macthu.v1.currentUser',
   librarySettings: 'novelfever.librarySettings',
   librarySyncPending: 'novelfever.macthu.v1.librarySyncPending',
@@ -328,7 +329,7 @@ export function saveChapter(chapter: Chapter) {
     const ids = await getChapterIds();
     await Promise.all([
       AsyncStorage.setItem(chapterKey(chapter.id), JSON.stringify(metadata)),
-      saveChapterIds([...ids, chapter.id]),
+      !ids.includes(chapter.id) && saveChapterIds([...ids, chapter.id]),
       saveBookChapterIds(chapter.bookId, [chapter.id]),
     ]);
     chapterCatalogs.delete(chapter.bookId);
@@ -337,11 +338,11 @@ export function saveChapter(chapter: Chapter) {
 
 async function saveBookChapterIds(bookId: string, ids: string[]) {
   const key = `${KEYS.bookChapterIdsPrefix}${bookId}`;
-  const current = (await getJson<string[]>(key)) || [];
-  await AsyncStorage.setItem(
-    key,
-    JSON.stringify([...new Set([...current, ...ids])]),
-  );
+  const current = await getJson<string[]>(key);
+  const unique = new Set(current);
+  for (const id of ids) unique.add(id);
+  if (current && unique.size === current.length) return;
+  await AsyncStorage.setItem(key, JSON.stringify([...unique]));
 }
 
 export function saveChapters(nextChapters: Chapter[]) {
@@ -349,9 +350,11 @@ export function saveChapters(nextChapters: Chapter[]) {
     return Promise.resolve();
   }
   return writeChapters(async () => {
+    // A duplicate request may have been queued while the first write was running.
+    if (savedCatalogs.has(nextChapters)) return;
     await dropLegacyChapterStore();
     const ids = await getChapterIds();
-    const nextIds = [...ids];
+    const nextIds = new Set(ids);
     const byBook = new Map<string, string[]>();
     for (let offset = 0; offset < nextChapters.length; offset += 200) {
       const batch = nextChapters.slice(offset, offset + 200);
@@ -376,21 +379,20 @@ export function saveChapters(nextChapters: Chapter[]) {
           downloadedAt: chapter.downloadedAt ?? current?.downloadedAt,
         };
         const payloadStored = await writeChapterPayload(next);
-        nextIds.push(chapter.id);
-        pairs.push([
-          chapterKey(chapter.id),
-          JSON.stringify(stripChapterPayload(next, payloadStored)),
-        ]);
+        nextIds.add(chapter.id);
+        const key = chapterKey(chapter.id);
+        const value = JSON.stringify(stripChapterPayload(next, payloadStored));
+        if (existing.get(key) !== value) pairs.push([key, value]);
         const bookIds = byBook.get(chapter.bookId) || [];
         bookIds.push(chapter.id);
         byBook.set(chapter.bookId, bookIds);
       }
-      await AsyncStorage.multiSet(pairs);
+      if (pairs.length) await AsyncStorage.multiSet(pairs);
       // Let navigation, scrolling and the native loading indicator keep rendering.
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     }
     await Promise.all([
-      saveChapterIds(nextIds),
+      nextIds.size !== ids.length && saveChapterIds([...nextIds]),
       ...Array.from(byBook, ([bookId, bookIds]) =>
         saveBookChapterIds(bookId, bookIds),
       ),
@@ -462,6 +464,7 @@ export async function getOfflineChapters(bookId: string) {
     );
   }
   chapterCatalogs.set(bookId, chapters);
+  savedCatalogs.add(chapters);
   while (chapterCatalogs.size > 6) {
     chapterCatalogs.delete(chapterCatalogs.keys().next().value as string);
   }
@@ -476,6 +479,38 @@ export async function deleteOfflineChapter(chapterId: string) {
     nativeChapterFileStorage?.deleteChapter(chapterId).catch(() => undefined),
     saveChapterIds(ids.filter(id => id !== chapterId)),
   ]);
+}
+
+// A replacement receives new chapter IDs. Do not mix both editions in
+// the offline list or keep sending progress for chapters the server removed.
+export async function forgetReplacedChapters(bookId: string) {
+  await writeChapters(async () => {
+    const chapters = await getOfflineChapters(bookId);
+    const stale = new Set(chapters.map(item => item.id));
+    chapterCatalogs.delete(bookId);
+    savedCatalogs.delete(chapters);
+    const ids = [...stale];
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      await AsyncStorage.multiRemove(batch.map(chapterKey));
+      if (nativeChapterFileStorage) {
+        await Promise.all(
+          batch.map(id =>
+            nativeChapterFileStorage.deleteChapter(id).catch(() => undefined),
+          ),
+        );
+      }
+    }
+    await saveChapterIds((await getChapterIds()).filter(id => !stale.has(id)));
+    await AsyncStorage.removeItem(KEYS.bookChapterIdsPrefix + bookId);
+  });
+  await progressWrite;
+  await removeProgress(bookId);
+  const tts = await getMap<TtsProgress>(KEYS.ttsProgress);
+  for (const key of Object.keys(tts)) {
+    if (key.startsWith(bookId + ':')) delete tts[key];
+  }
+  await setMap(KEYS.ttsProgress, tts);
 }
 
 let progressWrite: Promise<void> = Promise.resolve();
@@ -560,10 +595,14 @@ export async function saveSession(token: string | undefined, user?: User) {
   const guestProgress =
     user && !previousUser ? await getMap<ReadingProgress>(KEYS.progress) : {};
   if (token) {
-    await AsyncStorage.setItem(KEYS.authToken, token);
+    await storeAuthToken(token);
   }
   if (user) {
-    await AsyncStorage.setItem(KEYS.currentUser, JSON.stringify(user));
+    const {id, name, avatar, level, exp, isactive} = user;
+    await AsyncStorage.setItem(
+      KEYS.currentUser,
+      JSON.stringify({id, name, avatar, level, exp, isactive}),
+    );
     const books = await getMap<Book>(KEYS.books);
     for (const [id, book] of Object.entries(guestBooks)) {
       const current = books[id];
@@ -574,19 +613,13 @@ export async function saveSession(token: string | undefined, user?: User) {
       };
     }
     await setMap(KEYS.books, books);
-    for (const progress of Object.values(guestProgress)) {
-      await saveProgress(progress);
-    }
+    await saveProgressEntries(Object.values(guestProgress));
     await Promise.all([
       AsyncStorage.removeItem(`${KEYS.books}.guest`),
       AsyncStorage.removeItem(`${KEYS.progress}.guest`),
     ]);
   }
   clearAllScreenCaches();
-}
-
-export async function getAuthToken() {
-  return AsyncStorage.getItem(KEYS.authToken);
 }
 
 export async function getCurrentUser() {
@@ -597,7 +630,7 @@ export async function getCurrentUser() {
 export async function clearSession() {
   await progressWrite;
   await Promise.all([
-    AsyncStorage.removeItem(KEYS.authToken),
+    removeAuthToken(),
     AsyncStorage.removeItem(KEYS.currentUser),
   ]);
   clearAllScreenCaches();

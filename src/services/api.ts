@@ -67,6 +67,7 @@ export const API_ENDPOINTS = {
   accountSetting: '/account/setting',
   accountSecurity: '/account/security',
   accountDevices: '/account/devices',
+  adminEpubs: '/admin/epubs',
   books: '/books',
   chapters: '/chapters',
   chapterDetail: '/chapter_detail',
@@ -226,6 +227,7 @@ export function normalizeBook(raw: RawRecord): Book {
     slug: text(source.slug),
     title:
       text(source.name) || text(source.title) || text(raw.name) || 'Không tên',
+    source: text(source.source),
     author:
       text((source.author as RawRecord | undefined)?.name) ||
       text((source.creator as RawRecord | undefined)?.name) ||
@@ -312,6 +314,8 @@ export function normalizeChapter(
 function normalizeUser(raw: RawRecord): User {
   return {
     id: text(raw.id) || '',
+    isactive: raw.isactive === true || raw.isactive === 1,
+    role: raw.role === 1 ? 1 : 0,
     name: text(raw.name) || text(raw.username) || 'Reader',
     email: text(raw.email),
     phone: text(raw.phone),
@@ -446,39 +450,64 @@ async function requestJson<T>(
     if (!response.ok || payload?.success === false) {
       const errorMsg =
         payload?.message || `NovelFever API error ${response.status}`;
-      console.error(
-        `HTTP Error: ${response.status} - ${errorMsg} at ${response.url}`,
-      );
       throw Object.assign(new Error(errorMsg), {status: response.status});
     }
     if (!payload) {
-      const errorMsg = 'NovelFever API returned an empty response.';
-      console.error(
-        `HTTP Error: ${response.status} - ${errorMsg} at ${response.url}`,
-      );
-      throw new Error(errorMsg);
+      throw new Error('NovelFever API returned an empty response.');
     }
     return payload;
   } catch (e) {
-    if (
-      !(
-        e instanceof Error &&
-        (e.message.startsWith('NovelFever API error') ||
-          e.message.includes('returned an empty response'))
-      )
-    ) {
-      console.error(
-        `HTTP Error: ${
-          e instanceof Error ? e.message : String(e)
-        } at ${buildApiUrl(path, query)}`,
-      );
-    }
     if (e instanceof Error && e.name === 'AbortError') {
       throw new Error('Kết nối quá lâu. Hãy kiểm tra mạng rồi thử lại.');
     }
     throw e;
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+export type AdminEpubBook = Book & {
+  ownerName?: string;
+  canDelete: boolean;
+  revision?: string;
+};
+
+export async function getEpubBooks(token: string, page = 1, q = '') {
+  const result = await requestJson<RawRecord[]>(
+    API_ENDPOINTS.adminEpubs,
+    {page, limit: 20, q: q.trim()},
+    {token},
+  );
+  const books = payloadList(result).map((item): AdminEpubBook => {
+    const revision = item.can_delete === true && typeof item.revision === 'string'
+      ? item.revision : undefined;
+    // The importing account is never a fallback for the book's author.
+    return {
+      ...normalizeBook(item),
+      author: text(item.author_name),
+      ownerName: text(item.owner_name),
+      canDelete: Boolean(revision),
+      revision,
+    };
+  });
+  return {
+    books,
+    total: result.pagination?.total ?? books.length,
+    next: result.pagination?.next ?? null,
+  };
+}
+
+export async function deleteEpubBook(token: string, book: AdminEpubBook) {
+  if (!book.canDelete || !book.revision) {
+    throw new Error('Truyện được bảo vệ và không thể xóa.');
+  }
+  const result = await requestJson<RawRecord>(
+    API_ENDPOINTS.adminEpubs + '/' + encodeURIComponent(book.id),
+    {},
+    {method: 'DELETE', token, body: {revision: book.revision}},
+  );
+  if (result.data?.book_id !== book.id) {
+    throw new Error('Chưa xác nhận được kết quả. Hãy tải lại danh sách.');
   }
 }
 
@@ -604,17 +633,21 @@ export async function getRankings({
   };
 }
 
+function sessionFrom(payload: ApiPayload<RawRecord>) {
+  const data = (payload.data || {}) as RawRecord;
+  return {
+    token: text(data.token) || text(data.access_token),
+    user: normalizeUser((data.user as RawRecord | undefined) || data),
+  };
+}
+
 export async function login(email: string, password: string) {
   const payload = await requestJson<RawRecord>(
     API_ENDPOINTS.login,
     {},
     {method: 'POST', body: {email, password, device_name: 'Android Device'}},
   );
-  const data = (payload.data || {}) as RawRecord;
-  return {
-    token: text(data.token) || text(data.access_token),
-    user: normalizeUser((data.user as RawRecord | undefined) || data),
-  };
+  return sessionFrom(payload);
 }
 
 export async function refreshAuth(refreshToken: string) {
@@ -677,9 +710,12 @@ export async function register(email: string, password: string, name?: string) {
   const payload = await requestJson<RawRecord>(
     API_ENDPOINTS.register,
     {},
-    {method: 'POST', body: {name, email, password}},
+    {
+      method: 'POST',
+      body: {name, email, password, device_name: 'Android Device'},
+    },
   );
-  return payload;
+  return sessionFrom(payload);
 }
 
 export async function forgotPassword(email: string) {
@@ -718,19 +754,23 @@ export async function changePassword({
   );
 }
 
-export async function changeEmail(email: string, token?: string) {
+export async function changeEmail(
+  email: string,
+  password: string,
+  token?: string,
+) {
   return requestJson<RawRecord>(
     API_ENDPOINTS.accountSecurity,
     {},
-    {method: 'POST', token, body: {email}},
+    {method: 'POST', token, body: {email, current_password: password}},
   );
 }
 
-export async function destroyAccount(token?: string) {
+export async function destroyAccount(password: string, token?: string) {
   return requestJson<RawRecord>(
     API_ENDPOINTS.destroyAccount,
     {},
-    {method: 'POST', token},
+    {method: 'POST', token, body: {current_password: password}},
   );
 }
 
@@ -750,6 +790,11 @@ const chapterCatalogCache = new Map<
 >();
 const chapterCatalogRequests = new Map<string, Promise<Chapter[]>>();
 
+export function invalidateChapterCatalog(bookId: string) {
+  chapterCatalogCache.delete(bookId);
+  chapterCatalogRequests.delete(bookId);
+}
+
 export function getChapters(bookId: string): Promise<Chapter[]> {
   const cached = chapterCatalogCache.get(bookId);
   if (cached && Date.now() - cached.updatedAt < 60000) {
@@ -759,8 +804,9 @@ export function getChapters(bookId: string): Promise<Chapter[]> {
   if (pending) {
     return pending;
   }
-  const request = fetchChapterCatalog(bookId)
+  const request: Promise<Chapter[]> = fetchChapterCatalog(bookId)
     .then(chapters => {
+      if (chapterCatalogRequests.get(bookId) !== request) return chapters;
       chapterCatalogCache.set(bookId, {chapters, updatedAt: Date.now()});
       while (chapterCatalogCache.size > 6) {
         chapterCatalogCache.delete(
@@ -769,7 +815,11 @@ export function getChapters(bookId: string): Promise<Chapter[]> {
       }
       return chapters;
     })
-    .finally(() => chapterCatalogRequests.delete(bookId));
+    .finally(() => {
+      if (chapterCatalogRequests.get(bookId) === request) {
+        chapterCatalogRequests.delete(bookId);
+      }
+    });
   chapterCatalogRequests.set(bookId, request);
   return request;
 }
@@ -782,6 +832,7 @@ async function fetchChapterCatalog(bookId: string) {
   let page = 1;
   while (page <= 1000) {
     const payload = await requestJson<RawRecord[]>(API_ENDPOINTS.chapters, {
+      view: 'compact',
       book_id: bookId,
       'filter[book_id]': bookId,
       'filter[type]': 'published',
@@ -797,7 +848,7 @@ async function fetchChapterCatalog(bookId: string) {
     }
     page = next;
   }
-  return chapters;
+  return chapters.sort((a, b) => a.index - b.index);
 }
 
 export async function getGenres() {
@@ -1188,7 +1239,9 @@ export async function getGifts() {
 }
 
 export async function getBookOptions() {
-  return requestJson<{facets?: Record<string, string[]>}>(API_ENDPOINTS.options);
+  return requestJson<{facets?: Record<string, string[]>}>(
+    API_ENDPOINTS.options,
+  );
 }
 
 export async function getBookRanks(bookId: string) {

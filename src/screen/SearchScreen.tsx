@@ -1,7 +1,6 @@
 import React, {useEffect, useState} from 'react';
 import {
   FlatList,
-  Image,
   Pressable,
   SafeAreaView,
   Text,
@@ -12,7 +11,7 @@ import {searchBooks} from '../services/api';
 import {catalogExpiresAt} from '../services/catalogFreshness';
 import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import type {Book, Screen} from '../types';
-import {AppIcon, coverSource, TopAction} from './common';
+import {AppIcon, BookCover, TopAction} from './common';
 import {styles} from './styles';
 import {useNavigation} from '../services/NavigationContext';
 import {LoadingState, EmptyState} from './LoadingState';
@@ -187,15 +186,7 @@ export function SearchScreen({
                 backScreen: {name: 'search'},
               })
             }>
-            <Image
-              source={coverSource(book)}
-              style={{
-                width: 54,
-                height: 74,
-                borderRadius: 6,
-                backgroundColor: '#e2e8f0',
-              }}
-            />
+            <BookCover book={book} style={styles.libraryCover} />
             <View style={{flex: 1}}>
               <Text
                 style={{

@@ -1,5 +1,7 @@
 package com.macthucac.LVC
 
+import android.app.AlarmManager
+import android.os.SystemClock
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -21,7 +23,7 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   private var playbackState = "idle"
   private var speed = 1f
   private var pitch = 1f
-  private data class QueueItem(val url: String, val chapterId: String, val start: Int, val end: Int, val title: String, val subtitle: String, val cover: String, val retries: Int = 0, val resumeMs: Int = 0, val failure: String? = null)
+  private data class QueueItem(val url: String, val chapterId: String, val start: Int, val end: Int, val title: String, val subtitle: String, val cover: String, val retries: Int = 0, val resumeMs: Int = 0, val failure: String? = null, val token: String? = null)
   private val audioQueue = java.util.ArrayDeque<QueueItem>()
   private var currentItem: QueueItem? = null
   private var nextItem: QueueItem? = null
@@ -35,8 +37,54 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   private var lastPosition = 0
   private var lastDuration = 0
   private var errorMessage: String? = null
+  private val alarms = reactContext.getSystemService(AlarmManager::class.java)
+  private var sleepDeadline = 0L
+  private var sleepAlarm: AlarmManager.OnAlarmListener? = null
+  private var sleepMinutes = 0
+  private var sleepExpired = false
+
+  private fun clearSleepTimer() {
+    sleepAlarm?.let { alarms.cancel(it) }
+    sleepAlarm = null
+    sleepDeadline = 0
+    sleepMinutes = 0
+    sleepExpired = false
+  }
+
+  private fun expireSleepTimerIfDue() {
+    if (sleepDeadline == 0L || SystemClock.elapsedRealtime() < sleepDeadline) return
+    clearSleepTimer()
+    sleepExpired = true
+    // Also latch the pause if the first clip or the next chapter is still loading.
+    queuePaused = true
+    if (playbackState == "playing" || playbackState == "loading") {
+      pauseInternal()
+      service(TtsPlaybackService.ACTION_PAUSE)
+    } else emitStatus()
+    android.util.Log.i("CitVoiceQueue", "Sleep timer expired; playback=$playbackState")
+  }
+
+  @ReactMethod fun setSleepTimer(minutes: Int, promise: Promise) { handler.post {
+    try {
+      clearSleepTimer()
+      if (minutes > 0) {
+        sleepMinutes = minutes.coerceAtMost(999)
+        sleepDeadline = SystemClock.elapsedRealtime() + sleepMinutes * 60000L
+        val listener = AlarmManager.OnAlarmListener { expireSleepTimerIfDue() }
+        sleepAlarm = listener
+        alarms.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, sleepDeadline, "CitVoiceSleep", listener, handler)
+      }
+      emitStatus()
+      promise.resolve(true)
+    } catch (error: Exception) {
+      clearSleepTimer()
+      promise.reject("SLEEP_TIMER_ERROR", error)
+    }
+  } }
+
   private val progressTask = object : Runnable {
     override fun run() {
+      expireSleepTimerIfDue()
       if (player != null && playbackState in listOf("playing", "paused")) {
         try { lastPosition = player!!.currentPosition; lastDuration = player!!.duration } catch (_: Exception) { }
         handler.postDelayed(this, 500)
@@ -45,18 +93,21 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   }
 
   @ReactMethod
-  fun enqueueAudio(url: String, chapterId: String, start: Int, end: Int, title: String, subtitle: String, cover: String, promise: Promise) {
+  fun enqueueAudio(url: String, chapterId: String, start: Int, end: Int, title: String, subtitle: String, cover: String, token: String?, promise: Promise) {
     handler.post {
       try {
         if (queueFailed) { promise.resolve(false); return@post }
         val uri = Uri.parse(url)
         val localClip = uri.scheme == "file" && uri.path?.let {
-          java.io.File(it).canonicalFile.parentFile == java.io.File(reactContext.cacheDir, "cit-local-clips").canonicalFile
+          val clip = java.io.File(it).canonicalFile
+          val root = java.io.File(reactContext.cacheDir, "cit-local-clips").canonicalFile
+          clip.isFile && clip.extension == "audio" &&
+            (clip.parentFile == root || clip.parentFile?.parentFile == root)
         } == true
-        require(localClip || uri.scheme in listOf("https", "http")) { "Invalid audio URL" }
+        require(localClip || (uri.scheme == "https" && !token.isNullOrBlank())) { "Invalid audio URL" }
         queueMode = true
         queueFinished = false
-        audioQueue.add(QueueItem(url, chapterId, start, end, title, subtitle, cover))
+        audioQueue.add(QueueItem(url, chapterId, start, end, title, subtitle, cover, token = if (localClip) null else token))
         prepareFollowing()
         promise.resolve(true)
       } catch (err: Exception) { promise.reject("CIT_QUEUE_ERROR", err.message, err) }
@@ -73,8 +124,9 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   } }
 
   private fun prepareFollowing() {
-    if (!queueMode || queueFailed || retryTask != null || nextPlayer != null || audioQueue.isEmpty()) return
-    if (audioQueue.peekFirst().failure != null) {
+    if (!queueMode || queueFailed || retryTask != null || nextPlayer != null) return
+    val head = audioQueue.peekFirst() ?: return
+    if (head.failure != null) {
       if (player == null) { currentItem = audioQueue.removeFirst(); lastPosition = currentItem?.resumeMs ?: 0; lastDuration = 0; queueError(currentItem?.failure) }
       return
     }
@@ -87,7 +139,8 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
     try {
       media.setAudioAttributes(AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build())
       media.setWakeMode(reactContext, PowerManager.PARTIAL_WAKE_LOCK)
-      media.setDataSource(reactContext, Uri.parse(item.url))
+      val headers = item.token?.let { mapOf("Authorization" to "Bearer $it", "android-allow-cross-domain-redirect" to "0") }
+      media.setDataSource(reactContext, Uri.parse(item.url), headers)
       media.setOnPreparedListener {
         if (nextPlayer !== it) return@setOnPreparedListener
         try {
@@ -165,6 +218,7 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   }
 
   private fun promoteFollowing() {
+    expireSleepTimerIfDue()
     val media = nextPlayer ?: return
     if (!nextReady) return
     player = media
@@ -207,6 +261,9 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   }
 
   private fun addQueueStatus(map: WritableMap) {
+    map.putInt("sleepMinutes", sleepMinutes)
+    map.putInt("sleepSecondsLeft", ((sleepDeadline - SystemClock.elapsedRealtime() + 999).coerceAtLeast(0L) / 1000).toInt())
+    map.putBoolean("sleepExpired", sleepExpired)
     if (!queueMode && !queueFailed) return
     errorMessage?.let { map.putString("errorMessage", it) }
     currentItem?.let {
@@ -218,6 +275,7 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
   }
   init { activeModule = this }
   override fun getName() = "CitVoice"
+  override fun getConstants(): Map<String, Any> = mapOf("appVersion" to BuildConfig.VERSION_NAME)
   @ReactMethod
   fun isIgnoringBatteryOptimizations(promise: Promise) {
     try {
@@ -367,10 +425,10 @@ class CitVoiceModule(private val reactContext: ReactApplicationContext) : ReactC
       if (action == null) ContextCompat.startForegroundService(reactContext, intent) else reactContext.startService(intent)
     } catch (_: Exception) { }
   }
-  override fun invalidate() { handler.post { stopInternal(); service(TtsPlaybackService.ACTION_STOP) }; super.invalidate() }
+  override fun invalidate() { handler.post { clearSleepTimer(); stopInternal(); service(TtsPlaybackService.ACTION_STOP) }; super.invalidate() }
   companion object {
     private var activeModule: CitVoiceModule? = null
-    fun stopPlaybackFromNotification() { activeModule?.stopInternal() }
+    fun stopPlaybackFromNotification() { activeModule?.apply { clearSleepTimer(); stopInternal() } }
     fun pauseFromNotification() { activeModule?.pauseInternal() }
     fun resumeFromNotification() { activeModule?.resumeInternal() }
     fun previousFromNotification() { activeModule?.let { if (it.playbackState in listOf("playing", "paused", "completed")) {it.player?.seekTo(0); it.player?.start(); it.playbackState = "playing"} } }

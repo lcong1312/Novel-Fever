@@ -70,6 +70,14 @@ type ReaderCache = {
   scrollPercent?: number;
 };
 
+function formatReaderHeading(chapter: Chapter, fallbackIndex: number) {
+  const number = chapter.index || fallbackIndex;
+  const title = (chapter.title || '')
+    .trim()
+    .replace(/^chương\s+\d+(?:\s*[:：.\-–—]\s*|\s+|$)/i, '');
+  return title ? `Chương ${number}: ${title}` : `Chương ${number}`;
+}
+
 export function ReaderScreen({
   bookId,
   chapterId,
@@ -187,7 +195,8 @@ export function ReaderScreen({
       if (!alive) {
         return;
       }
-      const sortedChapters = [...chapterList].sort((a, b) => a.index - b.index);
+      // Both catalog sources are already ordered. Keep the shared array identity.
+      const sortedChapters = chapterList;
       const chapterIndex =
         chapterValue.index ||
         sortedChapters.findIndex(item => item.id === chapterId) + 1 ||
@@ -209,7 +218,7 @@ export function ReaderScreen({
           console.error('Error saving book:', err),
         );
       }
-      if (sortedChapters.length > 0) {
+      if (persistChapter && sortedChapters.length > 0) {
         void saveChapters(sortedChapters).catch(err =>
           console.error('Error saving chapter list:', err),
         );
@@ -254,7 +263,9 @@ export function ReaderScreen({
           await Promise.all([
             getSettings(),
             getOfflineChapter(chapterId),
-            getOfflineChapters(bookId),
+            cachedValueForChapter?.chapters?.length
+              ? cachedValueForChapter.chapters
+              : getOfflineChapters(bookId),
             getAuthToken(),
           ]);
 
@@ -285,11 +296,10 @@ export function ReaderScreen({
           if (!offlineChapterList.length && !isScreenCacheFresh(cacheKey)) {
             getChapters(bookId)
               .then(async value => {
-                const sorted = [...value].sort((a, b) => a.index - b.index);
-                await saveChapters(sorted);
+                await saveChapters(value);
                 if (alive) {
-                  setChapters(sorted);
-                  patchScreenCache<ReaderCache>(cacheKey, {chapters: sorted});
+                  setChapters(value);
+                  patchScreenCache<ReaderCache>(cacheKey, {chapters: value});
                 }
               })
               .catch(err =>
@@ -300,7 +310,7 @@ export function ReaderScreen({
         }
 
         setLoading(true);
-        const [bookValue, chapterList] = await Promise.all([
+        const [bookValue, chapterList, chapterValue] = await Promise.all([
           getBook(bookId).catch(async err => {
             console.error('Error loading reader book:', err);
             return (await getOfflineBooks()).find(item => item.id === bookId);
@@ -309,11 +319,8 @@ export function ReaderScreen({
             console.error('Error loading chapters:', err);
             return getOfflineChapters(bookId);
           }),
+          getChapter(bookId, chapterId, token || undefined),
         ]);
-        const offlineAfterList = await getOfflineChapter(chapterId);
-        const chapterValue = offlineAfterList?.content
-          ? offlineAfterList
-          : await getChapter(bookId, chapterId, token || undefined);
 
         await applyChapter({
           chapterValue,
@@ -343,6 +350,9 @@ export function ReaderScreen({
     0,
     chapters.findIndex(item => item.id === chapterId),
   );
+  const chapterHeading = chapter
+    ? formatReaderHeading(chapter, currentIndex + 1)
+    : '';
   const palette = readerPalette(settings.theme);
   const readerTextStyle = useMemo<TextStyle>(
     () => ({
@@ -533,11 +543,10 @@ export function ReaderScreen({
       return chapters;
     }
     const nextChapters = await getChapters(bookId);
-    const sorted = [...nextChapters].sort((a, b) => a.index - b.index);
-    await saveChapters(sorted);
-    setChapters(sorted);
-    patchScreenCache<ReaderCache>(cacheKey, {chapters: sorted});
-    return sorted;
+    await saveChapters(nextChapters);
+    setChapters(nextChapters);
+    patchScreenCache<ReaderCache>(cacheKey, {chapters: nextChapters});
+    return nextChapters;
   }
 
   async function downloadChapterRange() {
@@ -668,7 +677,7 @@ export function ReaderScreen({
           <Text
             style={[styles.readerBackText, {color: palette.text}]}
             numberOfLines={1}>
-            {chapter?.title || 'Chương'}
+            {chapterHeading || 'Chương'}
           </Text>
         </Pressable>
         <Pressable onPress={() => setPanelOpen(true)}>
@@ -719,7 +728,7 @@ export function ReaderScreen({
           onMomentumScrollEnd={recordScroll}>
           <Pressable onPress={() => setPanelOpen(true)} onLongPress={() => {}}>
             <Text style={[styles.readerHeading, {color: palette.text}]}>
-              {chapter?.title || 'Đang mở chương'}
+              {chapterHeading || 'Đang mở chương'}
             </Text>
             {paragraphs.map((para, index) => (
               <Text

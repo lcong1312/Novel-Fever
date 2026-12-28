@@ -21,7 +21,7 @@ async function call(path,{method='GET',body,auth=token}={}) {
   return {...payload,status:response.status};
 }
 async function startTestServer() {
-    child = spawn(process.execPath,['--env-file=.env','src/index.js'],{cwd:new URL('..',import.meta.url),env:{...process.env,PORT:'18787'},stdio:['ignore','pipe','pipe']});
+    child = spawn(process.execPath,['--env-file=.env','src/index.js'],{cwd:new URL('..',import.meta.url),env:{...process.env,PORT:'18787',CIT_VOICE_WARMUP:'0'},stdio:['ignore','pipe','pipe']});
     let errors = '';
     child.stderr.on('data',data => { errors += data; });
     await Promise.race([
@@ -64,6 +64,14 @@ test('all chapter pages and plain UTF-8 content are available',async () => {
     page = result.pagination.next;
   } while (page);
   assert.equal(ids.size,novel.chapter_count);
+  const pagePath='/chapters?book_id='+novel.id+'&limit=100&page=1';
+  const legacy=await call(pagePath,{auth:null});
+  const compact=await call(pagePath+'&view=compact',{auth:null});
+  assert.equal(compact.status,200);
+  assert.deepEqual(compact.data,legacy.chapters);
+  assert.deepEqual(compact.pagination,legacy.pagination);
+  assert.equal('chapters' in compact,false);
+  assert.ok(compact.data.length>0);
   const detail = await call(`/chapters/${chapter.id}`,{auth:null});
   assert.equal(detail.status,200);
   assert.equal(detail.data.content_format,'plain');
@@ -135,19 +143,83 @@ test('chapter-count filters and sorting use exact chapter statistics',async()=>{
 });
 
 test('registration/login issue sessions and reject wrong passwords',async () => {
-  const result = await call('/auth/register',{method:'POST',auth:null,body:{email:emails[0],password,name:'Kiểm thử API'}});
+  const result = await call('/auth/register',{method:'POST',auth:null,body:{email:emails[0],password,name:'Kiểm thử API',isactive:true}});
   assert.equal(result.status,200);
   token = result.data.token;
   assert.ok(token);
   assert.equal(result.data.user.name,'Kiểm thử API');
+  assert.equal(result.data.user.isactive,false);
   assert.ok(!('password_hash' in result.data.user));
   assert.equal((await call('/auth/register',{method:'POST',auth:null,body:{email:emails[0],password}})).status,409);
   assert.equal((await call('/auth/login',{method:'POST',auth:null,body:{email:emails[0],password:'wrong-password'}})).status,401);
   const login = await call('/auth/login',{method:'POST',auth:null,body:{email:emails[0],password}});
   assert.equal(login.status,200);
+  assert.equal(login.data.user.isactive,false);
   token = login.data.token;
   refreshToken = login.data.refresh_token;
   otherToken = (await call('/auth/register',{method:'POST',auth:null,body:{email:emails[1],password}})).data.token;
+});
+
+test('malformed requests return generic messages, with no-store and browser restrictions',async()=>{
+  const response=await fetch(base+'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"password":"private-fixture" trailing'});
+  assert.equal(response.status,400);
+  assert.match(response.headers.get('cache-control'),/no-store/);
+  assert.match(response.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  assert.equal(response.headers.get('x-frame-options'),'DENY');
+  assert.deepEqual(await response.json(),{success:false,message:'Yêu cầu không hợp lệ.'});
+});
+
+test('account changes confirm the exact password and revoke other sessions',async()=>{
+  const original = 'account-'+randomUUID()+'@example.invalid';
+  const changed = 'new-'+randomUUID()+'@example.invalid';
+  const credentials={email:original,password:'  Reader password with spaces  '};
+  const post=(path,auth,body)=>call(path,{auth,body,method:'POST'});
+  try {
+    const created=await post('/auth/register',null,credentials);
+    const login=await post('/auth/login',null,credentials);
+    assert.equal(login.status,200);
+    const current=login.data.token;
+    assert.equal((await post('/account/security',current,{email:changed})).status,422);
+    assert.equal((await post('/auth/destroy',current,{current_password:'different'})).status,403);
+    assert.equal((await call('/account',{auth:current})).data.email,original);
+    const confirmation={current_password:credentials.password};
+    assert.equal((await post('/account/security',current,{email:changed,...confirmation})).status,200);
+    assert.equal((await call('/account',{auth:created.data.token})).status,401);
+    assert.equal((await call('/account',{auth:current})).data.email,changed);
+    const nextPassword='New password after email change';
+    assert.equal((await post('/auth/change-password',current,{old_password:credentials.password,new_password:nextPassword})).status,200);
+    assert.equal((await post('/auth/destroy',current,confirmation)).status,403);
+    assert.equal((await post('/auth/destroy',current,{current_password:nextPassword})).status,200);
+    assert.equal((await call('/account',{auth:current})).status,401);
+  } finally {
+    await query('DELETE FROM nf_users WHERE email IN (?,?)',[original,changed]);
+  }
+});
+test('all voice routes require a valid session and current activation including legacy clients',async () => {
+  const hash='a'.repeat(64);
+  for (const path of ['/tts/voices','/tts/access','/tts/jobs','/tts/jobs/batch','/tts/jobs/'+hash,
+    '/tts/audio/'+hash,'/tts/audio/'+hash+'.m4a']) {
+    const method=['/tts/jobs','/tts/jobs/batch'].includes(path)?'POST':'GET';
+    const body=method==='POST'?{chapter_id:chapter.id,isactive:true}:undefined;
+    for (const auth of [null,'x'.repeat(43),token]) {
+      const denied=await call(path,{auth,method,body});
+      assert.equal(denied.status,auth===token?403:401,path);
+      assert.equal(denied.message,auth===token
+        ? 'Hãy liên hệ Zalo 8434333196 để kích hoạt tài khoản.'
+        : 'Vui lòng đăng nhập để nghe truyện.');
+    }
+  }
+  assert.equal((await call('/account',{method:'PATCH',body:{isactive:true}})).data.isactive,false);
+  await query('UPDATE nf_users SET isactive=1 WHERE email=?',[emails[0]]);
+  try {
+    assert.equal((await call('/account')).data.isactive,true);
+    assert.equal((await call('/tts/access')).status,200);
+    assert.equal((await call('/tts/jobs/'+hash)).status,404);
+    assert.equal((await call('/tts/access',{auth:otherToken})).status,403);
+  } finally {
+    await query('UPDATE nf_users SET isactive=0 WHERE email=?',[emails[0]]);
+  }
+  assert.equal((await call('/tts/access')).status,403);
 });
 test('bookmarks and reading offsets persist and remain private to the account',async () => {
   assert.equal((await call('/bookmarks',{auth:null})).status,401);
@@ -198,8 +270,10 @@ test('comments, reviews, ratings, tickets and task rewards use durable records',
 });
 test('refresh tokens rotate, logout revokes access, impersonation is denied',async () => {
   assert.equal((await call('/users/impersonate',{method:'POST',body:{user_id:'1'}})).status,403);
-  const refreshed = await call('/auth/refresh',{method:'POST',auth:null,body:{refresh_token:refreshToken}});
-  assert.equal(refreshed.status,200);
+  const renew = () => call('/auth/refresh',{method:'POST',auth:null,body:{refresh_token:refreshToken}});
+  const results = await Promise.all([renew(),renew()]);
+  assert.deepEqual(results.map(result=>result.status).sort(),[200,401]);
+  const refreshed = results.find(result=>result.status===200);
   assert.equal((await call('/account')).status,401);
   token = refreshed.data.token;
   assert.equal((await call('/account')).status,200);

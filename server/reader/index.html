@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Đọc Truyện</title>
+    <link rel="stylesheet" href="/reader.css?v=4" />
+    <script type="module" src="/reader.js?v=10"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap bar">
+        <a class="brand" href="#home"
+          ><svg width="37" height="37" viewBox="0 0 40 40" fill="currentColor">
+            <path
+              d="M2 9q9-1 16 5v22Q10 30 2 31zM38 9q-9-1-16 5v22q8-6 16-5zM20 0q0 6 6 7-6 1-6 7-1-6-6-7 6-1 6-7" /></svg
+          >Đọc Truyện</a
+        >
+        <nav>
+          <a href="#home">Trang chủ</a><a href="#list">Kho truyện</a
+          ><a href="#rank">Xếp hạng</a>
+        </nav>
+        <form role="search">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            fill="none"
+            stroke-width="2">
+            <circle cx="10" cy="10" r="7" />
+            <path d="m15 15 6 6" /></svg
+          ><input
+            type="search"
+            aria-label="Tìm tên truyện, tác giả"
+            placeholder="Tìm truyện, tác giả…"
+            maxlength="160" />
+        </form>
+        <a class="library" href="#shelf"
+          ><svg
+            width="18"
+            height="20"
+            viewBox="0 0 20 22"
+            stroke="currentColor"
+            fill="none"
+            stroke-width="1.8">
+            <path d="M3 3h14v17l-7-5-7 5Z" /></svg
+          >Tủ sách</a
+        >
+        <button id="signout" hidden>Đăng xuất</button>
+      </div>
+    </header>
+    <main class="wrap"></main>
+    <dialog id="login" aria-labelledby="login-title">
+      <form id="login-form" method="post">
+        <h2 id="login-title">Đăng nhập để nghe truyện</h2>
+        <label>Email<input type="email" name="email" autocomplete="username" required /></label>
+        <label>Mật khẩu<input type="password" name="password" autocomplete="current-password" required /></label>
+        <span id="login-error" role="alert"></span>
+        <div class="actions">
+          <button type="button" class="btn alt" id="cancel-login">Quay lại</button>
+          <button type="submit">Đăng nhập</button>
+        </div>
+      </form>
+    </dialog>
+    <audio preload="auto"></audio>
+  </body>
+</html>

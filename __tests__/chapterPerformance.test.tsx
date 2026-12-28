@@ -122,4 +122,25 @@ describe('bulk offline metadata', () => {
       'Nội dung đã tải',
     );
   });
+  it('coalesces simultaneous catalog saves and skips unchanged metadata on refresh', async () => {
+    const chapters = catalog('refresh', 1000);
+    const chapterWrites = () =>
+      jest.mocked(AsyncStorage.multiSet).mock.calls
+        .flatMap(([pairs]) => pairs)
+        .filter(([key]) => key.startsWith('novelfever.macthu.v1.chapter.'));
+    jest.mocked(AsyncStorage.multiSet).mockClear();
+    await Promise.all([saveChapters(chapters), saveChapters(chapters)]);
+    expect(chapterWrites()).toHaveLength(1000);
+    jest.mocked(AsyncStorage.multiSet).mockClear();
+    await saveChapters(chapters.map(chapter => ({...chapter})));
+    expect(AsyncStorage.multiSet).not.toHaveBeenCalled();
+    await saveChapters([
+      ...chapters,
+      {...chapters[0], id: 'new-chapter', index: 1001},
+    ]);
+    expect(chapterWrites().map(([key]) => key)).toEqual([
+      'novelfever.macthu.v1.chapter.new-chapter',
+    ]);
+    expect(await getOfflineChapters('refresh')).toHaveLength(1001);
+  });
 });

@@ -1,6 +1,11 @@
 import {DeviceEventEmitter, NativeModules} from 'react-native';
 import {jest, beforeEach, it, expect} from '@jest/globals';
 import {createSpeechSegments} from '../src/services/progress';
+import {getAuthToken} from '../src/services/storage';
+
+jest.mock('../src/services/storage', () => ({
+  getAuthToken: jest.fn(async () => 'test-session'),
+}));
 
 const player = {
   stop: jest.fn(async () => true),
@@ -61,6 +66,10 @@ it('generates every segment and the following chapter without waiting for playba
     'next',
   ]);
   expect(global.fetch).toHaveBeenCalledTimes(segments.length + 1);
+  expect(jest.mocked(global.fetch).mock.calls[0][1]?.headers).toMatchObject({
+    Authorization: 'Bearer test-session',
+  });
+  expect(player.enqueueAudio.mock.calls[0].at(-1)).toBe('test-session');
   expect(player.stop).toHaveBeenCalledTimes(1);
   expect(player.finishQueue).toHaveBeenCalledTimes(1);
   expect(tts.getNarrationChapter('next')?.content).toBe(nextChapter.content);
@@ -96,11 +105,35 @@ it('retries polling the same voice job instead of submitting it again', async ()
   );
   await flushPromises();
   const calls = jest.mocked(global.fetch).mock.calls;
+  expect(calls[1][1]?.headers).toMatchObject({
+    Authorization: 'Bearer test-session',
+  });
   expect(calls.filter(call => call[1]?.method === 'POST')).toHaveLength(1);
   expect(calls.slice(1).map(call => call[0])).toEqual([
     expect.stringContaining('/tts/jobs/pending-job'),
     expect.stringContaining('/tts/jobs/pending-job'),
   ]);
+});
+
+it('refuses anonymous synthesis locally and never retries a revoked activation', async () => {
+  const denied = jest.fn();
+  const subscription = tts.subscribeAccessDenied(denied);
+  jest.mocked(getAuthToken).mockResolvedValueOnce(null);
+  await expect(tts.checkAccess()).rejects.toMatchObject({status: 401});
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(denied).toHaveBeenCalledWith(401);
+  jest.mocked(global.fetch).mockResolvedValueOnce({
+    ok: false,
+    status: 403,
+    json: async () => ({success: false}),
+  } as Response);
+  await expect(
+    tts.startNarration(nextChapter, async () => undefined),
+  ).rejects.toThrow('8434333196');
+  expect(denied).toHaveBeenCalledWith(403);
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  expect(player.enqueueAudio).not.toHaveBeenCalled();
+  subscription.remove();
 });
 
 it('retries loading the following chapter while retaining generated audio', async () => {

@@ -4,6 +4,7 @@ import {randomBytes, randomUUID} from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import {query, transaction} from './db.js';
 import {assert, hash, json, ok, string} from './utils.js';
+import {checkReaderRequest, readerHash, readerSessionHash, writeReaderCookie} from './readerSession.js';
 
 export const auth = Router();
 const limiter = rateLimit({windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: 'draft-8', legacyHeaders: false,
@@ -17,30 +18,60 @@ const passwordOf = value => {
   assert(typeof value === 'string' && value.length >= 8 && Buffer.byteLength(value) <= 72, 422, 'Mật khẩu cần ít nhất 8 ký tự và tối đa 72 byte.');
   return value;
 };
+async function confirmPassword(user, value) {
+  assert(typeof value === 'string' && value.length && Buffer.byteLength(value) <= 72,
+    422, 'Vui lòng nhập mật khẩu hiện tại.');
+  assert(await bcrypt.compare(value,user.password_hash),403,'Mật khẩu hiện tại không đúng.');
+}
+
+// Compare the password outside the transaction. Recheck the account and
+// session under lock before acting on that confirmation.
+function changeAccount(user, update) {
+  return transaction(async connection => {
+    const [current] = await query('SELECT password_hash,email FROM nf_users WHERE id=? FOR UPDATE',[user.id],connection);
+    assert(current && current.password_hash===user.password_hash && current.email===user.email,401,'Vui lòng đăng nhập lại.');
+    const [session] = await query('SELECT id FROM nf_sessions WHERE id=? AND user_id=? AND expires_at>UTC_TIMESTAMP() FOR UPDATE',
+      [user.session_id,user.id],connection);
+    assert(session,401,'Vui lòng đăng nhập lại.');
+    await update(connection);
+  });
+}
+
+export function canListen(user) {
+  return user?.isactive === 1 || user?.isactive === true;
+}
 
 export function publicUser(user) {
   const settings = json(user.settings || '{}');
-  return {id: String(user.id), email: user.email, name: user.name, avatar: settings.avatar,
+  return {id: String(user.id), email: user.email, name: user.name, avatar: settings.avatar, isactive: canListen(user), role:user.role===1 ? 1 : 0,
     phone: settings.phone, sex: settings.sex, birthday: settings.birthday,
     level: 1 + Math.floor(user.score / 100), exp: user.score, score: user.score,
     tokens: user.tokens, ballot: user.ballot};
 }
-async function issueSession(user, req) {
+async function issueSession(user, req, connection, web = false) {
   const token = randomBytes(32).toString('base64url');
   const refreshToken = randomBytes(48).toString('base64url');
   const sessionId = randomUUID();
   await query(`INSERT INTO nf_sessions (id,user_id,token_hash,refresh_hash,device,ip,expires_at,refresh_expires_at)
-    VALUES (?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL 30 DAY),DATE_ADD(UTC_TIMESTAMP(), INTERVAL 90 DAY))`,
-  [sessionId, user.id, hash(token), hash(refreshToken), String(req.body?.device_name || req.headers['user-agent'] || 'Novel Fever').slice(0,200), String(req.ip).slice(0,64)]);
+    VALUES (?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? DAY),DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? DAY))`,
+  [sessionId, user.id, web ? readerHash(token) : hash(token), hash(refreshToken),
+    web ? 'Trình đọc web' : String(req.body?.device_name || req.headers['user-agent'] || 'Novel Fever').slice(0,200),
+    String(req.ip).slice(0,64), web ? 1 : 30, web ? 1 : 90],connection);
+  if (web) return {token,isactive:canListen(user)};
   return {token, access_token: token, refresh_token: refreshToken, expires_in: 2592000, user: publicUser(user)};
 }
 
 export async function identify(req, _res, next) {
   try {
+    const web = ['/reader/session','/reader/logout'].includes(req.path) ||
+      (req.path.startsWith('/tts/') && req.get('x-reader') !== undefined);
     const token = req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{40,100})$/)?.[1];
-    if (token) {
-      const rows = await query(`SELECT u.*, s.id AS session_id FROM nf_sessions s JOIN nf_users u ON u.id=s.user_id
-        WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP()`, [hash(token)]);
+    const digest = web ? readerSessionHash(req) : token && hash(token);
+    if (digest) {
+      // The voice gate must see live activation, but needs no password or settings.
+      const columns = web || req.path.startsWith('/tts/') ? 'u.id,u.isactive' : 'u.*';
+      const rows = await query(`SELECT ${columns}, s.id AS session_id FROM nf_sessions s JOIN nf_users u ON u.id=s.user_id
+        WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP()`, [digest]);
       req.user = rows[0];
     }
     next();
@@ -56,34 +87,66 @@ auth.post('/auth/register', limiter, async (req,res) => {
   const name = string(req.body.name || email.split('@')[0],100);
   const passwordHash = await bcrypt.hash(password,12);
   try {
-    const result = await query('INSERT INTO nf_users (email,name,password_hash,settings) VALUES (?,?,?,?)',[email,name,passwordHash,'{}']);
-    const [user] = await query('SELECT * FROM nf_users WHERE id=?',[result.insertId]);
-    ok(res, await issueSession(user,req));
+    const session = await transaction(async connection => {
+      const result = await query('INSERT INTO nf_users (email,name,password_hash,settings) VALUES (?,?,?,?)',[email,name,passwordHash,'{}'],connection);
+      const [user] = await query('SELECT * FROM nf_users WHERE id=?',[result.insertId],connection);
+      return issueSession(user,req,connection);
+    });
+    ok(res, session);
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') { res.status(409); return res.json({success:false,message:'Email đã được đăng ký.'}); }
     throw error;
   }
 });
 const dummyHash = await bcrypt.hash(randomBytes(32).toString('hex'),12);
-auth.post('/auth/login', limiter, async (req,res) => {
+async function signIn(req,web) {
   const email = emailOf(req.body.email);
-  const password = string(req.body.password,200);
+  const password = req.body.password;
+  assert(typeof password==='string' && password.length && Buffer.byteLength(password)<=72,
+    401,'Email hoặc mật khẩu không đúng.');
   const [user] = await query('SELECT * FROM nf_users WHERE email=?',[email]);
   const valid = await bcrypt.compare(password,user?.password_hash || dummyHash);
   assert(user && valid,401,'Email hoặc mật khẩu không đúng.');
-  ok(res,await issueSession(user,req));
+  return transaction(async connection => {
+    // The user may have changed their password while bcrypt was running.
+    const [current] = await query('SELECT * FROM nf_users WHERE id=? FOR UPDATE',[user.id],connection);
+    assert(current && current.password_hash===user.password_hash && current.email===user.email,401,'Vui lòng đăng nhập lại.');
+    return issueSession(current,req,connection,web);
+  });
+}
+auth.post('/auth/login', limiter, async (req,res) => {
+  ok(res,await signIn(req,false));
+});
+auth.post('/reader/login', limiter, async (req,res) => {
+  checkReaderRequest(req);
+  const {token,isactive}=await signIn(req,true);
+  writeReaderCookie(req,res,token);
+  ok(res,{isactive});
+});
+auth.get('/reader/session', (req,res) => {
+  checkReaderRequest(req);
+  ok(res,{authenticated:Boolean(req.user),isactive:canListen(req.user)});
+});
+auth.post('/reader/logout',async (req,res) => {
+  checkReaderRequest(req);
+  if (req.user) await query('DELETE FROM nf_sessions WHERE id=? AND user_id=?',[req.user.session_id,req.user.id]);
+  writeReaderCookie(req,res,null);
+  ok(res);
 });
 auth.post('/auth/refresh', limiter, async (req,res) => {
   const refresh = string(req.body.refresh_token,100);
   const session = await transaction(async connection => {
-    const [row] = await query(`SELECT * FROM nf_sessions WHERE refresh_hash=? AND refresh_expires_at>UTC_TIMESTAMP() FOR UPDATE`,[hash(refresh)],connection);
+    const [row] = await query('SELECT user_id FROM nf_sessions WHERE refresh_hash=?',[hash(refresh)],connection);
     assert(row,401,'Phiên đăng nhập đã hết hạn.');
-    await query('DELETE FROM nf_sessions WHERE id=?',[row.id],connection);
-    return row;
+    // Lock user before session, as in password and email changes. Consume and
+    // replace in the same transaction so revocation cannot leave a new login.
+    const [user] = await query('SELECT * FROM nf_users WHERE id=? FOR UPDATE',[row.user_id],connection);
+    assert(user,401,'Tài khoản không tồn tại.');
+    const removed = await query('DELETE FROM nf_sessions WHERE user_id=? AND refresh_hash=? AND refresh_expires_at>UTC_TIMESTAMP()',[user.id,hash(refresh)],connection);
+    assert(removed.affectedRows===1,401,'Phiên đăng nhập đã hết hạn.');
+    return issueSession(user,req,connection);
   });
-  const [user] = await query('SELECT * FROM nf_users WHERE id=?',[session.user_id]);
-  assert(user,401,'Tài khoản không tồn tại.');
-  ok(res,await issueSession(user,req));
+  ok(res,session);
 });
 auth.post('/auth/logout',required,async (req,res) => {
   await query('DELETE FROM nf_sessions WHERE id=?',[req.user.session_id]); ok(res);
@@ -103,22 +166,28 @@ auth.patch(['/account','/account/setting'],required,async (req,res) => {
   const [user] = await query('SELECT * FROM nf_users WHERE id=?',[req.user.id]);
   ok(res,publicUser(user));
 });
-auth.post('/account/security',required,async (req,res) => {
-  // Changing an email does not transfer credentials or existing library entries.
+auth.post('/account/security',required,limiter,async (req,res) => {
+  await confirmPassword(req.user,req.body.current_password);
   const email = emailOf(req.body.email);
-  await query('UPDATE nf_users SET email=? WHERE id=?',[email,req.user.id]); ok(res);
+  await changeAccount(req.user,async connection => {
+    await query('UPDATE nf_users SET email=? WHERE id=?',[email,req.user.id],connection);
+    await query('DELETE FROM nf_sessions WHERE user_id=? AND id<>?',[req.user.id,req.user.session_id],connection);
+  });
+  ok(res);
 });
 auth.post('/auth/change-password',required,limiter,async (req,res) => {
-  assert(await bcrypt.compare(string(req.body.old_password,200),req.user.password_hash),403,'Mật khẩu hiện tại không đúng.');
+  await confirmPassword(req.user,req.body.old_password);
   const passwordHash = await bcrypt.hash(passwordOf(req.body.new_password),12);
-  await transaction(async connection => {
+  await changeAccount(req.user,async connection => {
     await query('UPDATE nf_users SET password_hash=? WHERE id=?',[passwordHash,req.user.id],connection);
     await query('DELETE FROM nf_sessions WHERE user_id=? AND id<>?',[req.user.id,req.user.session_id],connection);
   });
   ok(res);
 });
-auth.post('/auth/destroy',required,async (req,res) => {
-  await query('DELETE FROM nf_users WHERE id=?',[req.user.id]); ok(res);
+auth.post('/auth/destroy',required,limiter,async (req,res) => {
+  await confirmPassword(req.user,req.body.current_password);
+  await changeAccount(req.user,connection => query('DELETE FROM nf_users WHERE id=?',[req.user.id],connection));
+  ok(res);
 });
 auth.get('/account/devices',required,async (req,res) => {
   const rows = await query('SELECT id,device,ip,updated_at FROM nf_sessions WHERE user_id=? AND refresh_expires_at>UTC_TIMESTAMP() ORDER BY updated_at DESC',[req.user.id]);

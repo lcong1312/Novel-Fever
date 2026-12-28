@@ -1,7 +1,6 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
-  Image,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -21,9 +20,8 @@ import {getAnyScreenCache, patchScreenCache} from '../services/screenCache';
 import type {Book, Screen} from '../types';
 import {
   AppIcon,
-  bannerSource,
+  BookCover,
   BottomNav,
-  coverSource,
   HorizontalCovers,
   SectionTitle,
   snippet,
@@ -292,6 +290,7 @@ export function ExploreScreen({
             <Pressable
               key={`${book.id}-${index}`}
               style={[styles.heroBanner, {width: heroWidth}]}
+              accessibilityLabel={book.title}
               onPress={() =>
                 setScreen({
                   name: 'detail',
@@ -299,10 +298,10 @@ export function ExploreScreen({
                   backScreen: {name: 'explore'},
                 })
               }>
-              <Image
-                source={bannerSource(book)}
+              <BookCover
+                book={book}
+                variant="banner"
                 style={styles.heroImageFill}
-                resizeMode="contain"
               />
             </Pressable>
           ))}
@@ -338,7 +337,10 @@ export function ExploreScreen({
           <View style={styles.featuredRow}>
             <View style={styles.featuredCopy}>
               <Text style={styles.genreText}>
-                {(selected.categories?.[0] || 'Huyền Huyễn').toUpperCase()}
+                {(selected.categories?.[0] ||
+                  (selected.source === 'Import Epub'
+                    ? selected.source
+                    : 'Huyền Huyễn')).toUpperCase()}
               </Text>
               <Text style={styles.listTitle} numberOfLines={1}>
                 {selected.title}
@@ -389,7 +391,7 @@ export function ExploreScreen({
                   backScreen: {name: 'explore'},
                 })
               }>
-              <Image source={coverSource(selected)} style={styles.largeCover} />
+              <BookCover book={selected} style={styles.largeCover} />
             </Pressable>
           </View>
         ) : null}
@@ -418,15 +420,13 @@ export function ExploreScreen({
                     backScreen: {name: 'explore'},
                   })
                 }>
-                <Image
-                  source={coverSource(book)}
-                  style={styles.recommendCover}
-                />
+                <BookCover book={book} style={styles.recommendCover} />
                 <Text style={styles.recommendText} numberOfLines={2}>
                   {book.title}
                 </Text>
                 <Text style={styles.recommendGenre} numberOfLines={1}>
-                  {book.categories?.[0] || 'Tiên Hiệp'}
+                  {book.categories?.[0] ||
+                    (book.source === 'Import Epub' ? book.source : 'Tiên Hiệp')}
                 </Text>
               </Pressable>
             ))}

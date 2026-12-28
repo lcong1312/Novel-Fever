@@ -1,4 +1,5 @@
 import {pool, query} from './db.js';
+import {epubSchema,ensureUserRole} from './epubSchema.js';
 
 // Only prefixed application tables are created. The crawler's tables stay intact.
 const statements = [
@@ -7,12 +8,15 @@ const statements = [
     email VARCHAR(254) NOT NULL UNIQUE,
     name VARCHAR(100) NOT NULL,
     password_hash VARCHAR(100) NOT NULL,
+    isactive BOOLEAN NOT NULL DEFAULT FALSE,
+    role TINYINT UNSIGNED NOT NULL DEFAULT 0,
     settings LONGTEXT NOT NULL,
     score INT UNSIGNED NOT NULL DEFAULT 0,
     tokens INT UNSIGNED NOT NULL DEFAULT 0,
     ballot INT UNSIGNED NOT NULL DEFAULT 5,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  epubSchema,
   `CREATE TABLE IF NOT EXISTS nf_sessions (
     id CHAR(36) PRIMARY KEY,
     user_id INT UNSIGNED NOT NULL,
@@ -74,6 +78,9 @@ const statements = [
 
 try {
   for (const sql of statements) await query(sql);
+  const [activation] = await query("SHOW COLUMNS FROM nf_users LIKE 'isactive'");
+  if (!activation) await query('ALTER TABLE nf_users ADD COLUMN isactive BOOLEAN NOT NULL DEFAULT FALSE AFTER password_hash');
+  await ensureUserRole(pool);
   const [column] = await query("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='nf_library' AND COLUMN_NAME='progress_updated_at'");
   if (!column) await query('ALTER TABLE nf_library ADD COLUMN progress_updated_at DATETIME(3) DEFAULT NULL');
   console.log('Application tables ready; source novels and chapters preserved.');

@@ -2,8 +2,6 @@ import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
-  ImageBackground,
   Pressable,
   SafeAreaView,
   Text,
@@ -20,7 +18,7 @@ import {
   saveBook,
 } from '../services/storage';
 import type {Book, Chapter, Screen} from '../types';
-import {AppIcon, bannerSource, compact, coverSource, stars} from './common';
+import {AppIcon, BookCover, compact, stars} from './common';
 import {LoadingState} from './LoadingState';
 import {useScreenReady} from '../services/useScreenReady';
 import {styles} from './styles';
@@ -245,10 +243,8 @@ export function DetailScreen({
         windowSize={5}
         ListHeaderComponent={
           <View>
-            <ImageBackground
-              source={bannerSource(book)}
-              style={styles.detailHeader}
-              blurRadius={12}>
+            <View style={styles.detailHeader}>
+              <BookCover book={book} variant="backdrop" style={styles.detailBackdrop} />
               <View style={styles.detailOverlay} />
               <View style={styles.detailTopActions}>
                 <Pressable
@@ -261,15 +257,17 @@ export function DetailScreen({
                 </Pressable>
               </View>
               <View style={styles.detailHero}>
-                <Image source={coverSource(book)} style={styles.detailCover} />
+                <BookCover book={book} style={styles.detailCover} />
                 <View style={styles.detailHeroText}>
                   <Text style={styles.kindBadge}>
-                    {book?.categories?.[0] || 'Tiên Hiệp'}
+                    {book?.source === 'Import Epub'
+                      ? book.source
+                      : book?.categories?.[0] || 'Tiên Hiệp'}
                   </Text>
                   <Text style={styles.detailTitle} numberOfLines={2}>
                     {book?.title || 'Đang tải'}
                   </Text>
-                  <Text style={styles.detailAuthor}>
+                  <Text style={styles.detailAuthor} numberOfLines={1}>
                     {book?.author || 'Đang cập nhật'}
                   </Text>
                   <Text style={styles.detailRating}>
@@ -311,7 +309,7 @@ export function DetailScreen({
                   </View>
                 </View>
               </View>
-            </ImageBackground>
+            </View>
             <View style={styles.detailTabs}>
               {[
                 ['intro', 'Giới Thiệu'],
@@ -478,7 +476,9 @@ export function DetailScreen({
               {book.title}
             </Text>
             <Text style={styles.miniSub}>
-              {book.categories?.[0] || 'Tiên Hiệp'}
+              {book.source === 'Import Epub'
+                ? book.source
+                : book.categories?.[0] || 'Tiên Hiệp'}
             </Text>
           </View>
           <Pressable

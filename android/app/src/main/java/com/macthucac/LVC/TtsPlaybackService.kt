@@ -11,10 +11,14 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
 
 class TtsPlaybackService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
@@ -23,6 +27,10 @@ class TtsPlaybackService : Service() {
   private var currentCoverUrl = ""
   private var cachedCoverUrl = ""
   private var cachedCover: Bitmap? = null
+  private val fallbackCover by lazy { BitmapFactory.decodeResource(resources, applicationInfo.icon) }
+  private val coverWorker = Executors.newSingleThreadExecutor()
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var loadingCover = false
   private var isPlaying = true
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -85,6 +93,8 @@ class TtsPlaybackService : Service() {
   }
 
   override fun onDestroy() {
+    coverWorker.shutdownNow()
+    mainHandler.removeCallbacksAndMessages(null)
     releaseWakeLock()
     super.onDestroy()
   }
@@ -119,8 +129,7 @@ class TtsPlaybackService : Service() {
     val playPendingIntent = servicePendingIntent(ACTION_PLAY, 2)
     val pausePendingIntent = servicePendingIntent(ACTION_PAUSE, 3)
     val stopPendingIntent = servicePendingIntent(ACTION_STOP, 4)
-    val largeIcon = cachedCover
-      ?: BitmapFactory.decodeResource(resources, applicationInfo.icon)
+    val largeIcon = cachedCover?.takeIf { cachedCoverUrl == currentCoverUrl } ?: fallbackCover
     val previousAction = Action.Builder(
       android.R.drawable.ic_media_previous,
       "Trước",
@@ -201,28 +210,58 @@ class TtsPlaybackService : Service() {
 
   private fun loadCoverAsync() {
     val imageUrl = currentCoverUrl
-    if (imageUrl.isBlank() || imageUrl == cachedCoverUrl) {
+    if (loadingCover || imageUrl.isBlank() || imageUrl == cachedCoverUrl || coverWorker.isShutdown) {
       return
     }
-    Thread {
-      val bitmap = loadBitmap(imageUrl) ?: return@Thread
-      cachedCoverUrl = imageUrl
-      cachedCover = bitmap
-      updateNotification()
-    }.start()
+    loadingCover = true
+    coverWorker.execute {
+      val bitmap = loadBitmap(imageUrl)
+      mainHandler.post {
+        if (coverWorker.isShutdown) return@post
+        loadingCover = false
+        if (imageUrl != currentCoverUrl) {
+          loadCoverAsync()
+        } else if (bitmap != null) {
+          cachedCoverUrl = imageUrl
+          cachedCover = bitmap
+          updateNotification()
+        }
+      }
+    }
   }
 
   private fun loadBitmap(imageUrl: String): Bitmap? {
+    var connection: HttpURLConnection? = null
     return try {
-      val connection = URL(imageUrl).openConnection() as HttpURLConnection
+      val url = URL(imageUrl)
+      if (url.protocol != "https") return null
+      connection = url.openConnection() as HttpURLConnection
       connection.connectTimeout = 5000
       connection.readTimeout = 7000
-      connection.instanceFollowRedirects = true
-      connection.inputStream.use { input ->
-        BitmapFactory.decodeStream(input)
+      if (connection.contentLengthLong > MAX_COVER_BYTES) return null
+      val bytes = connection.inputStream.use { input ->
+        val buffer = ByteArray(8192)
+        val data = ByteArrayOutputStream()
+        while (true) {
+          val count = input.read(buffer)
+          if (count < 0) break
+          if (data.size() + count > MAX_COVER_BYTES) return null
+          data.write(buffer, 0, count)
+        }
+        data.toByteArray()
       }
+      val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+      val dimension = maxOf(options.outWidth, options.outHeight)
+      if (dimension <= 0) return null
+      options.inSampleSize = 1
+      while (dimension / options.inSampleSize > 384) options.inSampleSize *= 2
+      options.inJustDecodeBounds = false
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
     } catch (_: Exception) {
       null
+    } finally {
+      connection?.disconnect()
     }
   }
 
@@ -261,6 +300,7 @@ class TtsPlaybackService : Service() {
   }
 
   companion object {
+    private const val MAX_COVER_BYTES = 4 * 1024 * 1024
     const val ACTION_PREVIOUS = "com.macthucac.LVC.TTS_PREVIOUS"
     const val ACTION_PLAY = "com.macthucac.LVC.TTS_PLAY"
     const val ACTION_PAUSE = "com.macthucac.LVC.TTS_PAUSE"

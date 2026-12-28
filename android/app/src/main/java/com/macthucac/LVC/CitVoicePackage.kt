@@ -12,6 +12,7 @@ class CitVoicePackage : ReactPackage {
     CitVoiceModule(reactContext),
     VoiceBuffer(reactContext),
     ChapterFileStorageModule(reactContext),
+    EpubFileModule(reactContext),
   )
 
   override fun createViewManagers(

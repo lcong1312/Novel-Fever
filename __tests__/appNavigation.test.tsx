@@ -53,6 +53,9 @@ jest.mock('../src/screen/SearchScreen', () => ({
 jest.mock('../src/screen/ProfileScreen', () => ({
   ProfileScreen: mockPage('profile'),
 }));
+jest.mock('../src/screen/EpubListScreen', () => ({
+  EpubListScreen: mockPage('epubList'),
+}));
 jest.mock('../src/screen/SettingsScreen', () => ({
   SettingsScreen: mockPage('settings'),
 }));
@@ -106,6 +109,17 @@ it.each(['header', 'android'])('%s back returns directly to details after select
     else expect(hardwareBack!()).toBe(true);
   });
   expect(mockPageName).toBe('detail');
+});
+it('returns from an EPUB detail to the admin list and then the account', () => {
+  act(() => mockActions.navigate({name: 'profile'}));
+  act(() => mockActions.navigate({name: 'epubList'}));
+  expect(mockPageName).toBe('epubList');
+  act(() => mockActions.navigate(detail));
+  expect(mockPageName).toBe('detail');
+  act(() => { hardwareBack!(); });
+  expect(mockPageName).toBe('epubList');
+  act(() => { hardwareBack!(); });
+  expect(mockPageName).toBe('profile');
 });
 it('keeps history correct when several navigation actions run before React paints', () => {
   act(() => {

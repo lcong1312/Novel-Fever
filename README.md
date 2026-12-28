@@ -32,6 +32,14 @@ APK: `android/app/build/outputs/apk/standalone/app-standalone.apk`.
 Biến thể `standalone` dùng khóa debug để chạy thử local và không cần Metro.
 API của app là `https://novel.nexflow.click/api`.
 
+Từ bản 0.0.9, sau khi đăng nhập bạn có thể chọn **Tài khoản → Import EPUB**.
+Xem [quy tắc nhập truyện và phân quyền](docs/import-epub.md) để biết khi nào
+ứng dụng giữ nguyên, nối thêm hoặc thay toàn bộ chương.
+
+Từ bản 0.0.12, tài khoản có `role = 1` có thể mở **Tài khoản → Danh sách EPUB**
+để tìm truyện và xóa truyện tạo mới từ EPUB. Truyện có sẵn từng được cập nhật
+bằng EPUB có nhãn **Được bảo vệ**.
+
 >**Note**: Make sure you have completed the [React Native - Environment Setup](https://reactnative.dev/docs/environment-setup) instructions till "Creating a new application" step, before proceeding.
 
 ## Step 1: Start the Metro Server

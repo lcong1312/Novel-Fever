@@ -3,6 +3,7 @@ import {BackHandler, View} from 'react-native';
 import {BookListScreen} from './src/screen/BookListScreen';
 import {ContentsScreen} from './src/screen/ContentsScreen';
 import {DetailScreen} from './src/screen/DetailScreen';
+import {EpubListScreen} from './src/screen/EpubListScreen';
 import {ExploreScreen} from './src/screen/ExploreScreen';
 import {FeatureScreen} from './src/screen/FeatureScreen';
 import {LibraryScreen} from './src/screen/LibraryScreen';
@@ -13,6 +14,7 @@ import {SettingsScreen} from './src/screen/SettingsScreen';
 import {SearchScreen} from './src/screen/SearchScreen';
 import {TtsScreen} from './src/screen/TtsScreen';
 import {ScreenFrame} from './src/screen/ScreenFrame';
+import {VoiceActivationProvider} from './src/screen/VoiceActivation';
 import type {Screen} from './src/types';
 import {
   initialNavigationState,
@@ -126,7 +128,11 @@ export default function App(): React.JSX.Element {
     if (screen.name === 'reader') {
       return (
         <ReaderScreen
-          key={JSON.stringify([screen.bookId, screen.chapterId, screen.startScrollPercent])}
+          key={JSON.stringify([
+            screen.bookId,
+            screen.chapterId,
+            screen.startScrollPercent,
+          ])}
           bookId={screen.bookId}
           chapterId={screen.chapterId}
           setScreen={navigate}
@@ -143,6 +149,9 @@ export default function App(): React.JSX.Element {
     }
     if (screen.name === 'profile' || screen.name === 'login') {
       return <ProfileScreen setScreen={navigate} />;
+    }
+    if (screen.name === 'epubList') {
+      return <EpubListScreen setScreen={navigate} />;
     }
     if (screen.name === 'settings') {
       return <SettingsScreen setScreen={navigate} />;
@@ -192,9 +201,11 @@ export default function App(): React.JSX.Element {
   return (
     <NavigationProvider value={actions}>
       <View style={{flex: 1, backgroundColor: '#fff'}}>
-        <ScreenFrame key={screenKey(screen)} screenKey={screenKey(screen)}>
-          {renderOverlay()}
-        </ScreenFrame>
+        <VoiceActivationProvider>
+          <ScreenFrame key={screenKey(screen)} screenKey={screenKey(screen)}>
+            {renderOverlay()}
+          </ScreenFrame>
+        </VoiceActivationProvider>
       </View>
     </NavigationProvider>
   );

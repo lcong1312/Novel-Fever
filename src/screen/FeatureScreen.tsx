@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -42,6 +43,7 @@ import {
   updateUserSettings,
 } from '../services/api';
 import {
+  clearSession,
   getAuthToken,
   getLibrarySettings,
   saveLibrarySettings,
@@ -105,7 +107,7 @@ const featureTitles: Record<string, string> = {
 };
 
 export function FeatureScreen({screen}: Props) {
-  const {goBack} = useNavigation();
+  const {goBack, replace} = useNavigation();
   const [items, setItems] = useState<string[]>([]);
   const [body, setBody] = useState('');
   const [extra, setExtra] = useState('');
@@ -238,7 +240,7 @@ export function FeatureScreen({screen}: Props) {
       } else if (screen.name === 'passwordSettings') {
         await changePassword({currentPassword: extra, password: body, token});
       } else if (screen.name === 'emailSettings') {
-        await changeEmail(body, token);
+        await changeEmail(body, extra, token);
       } else if (screen.name === 'balance') {
         await exchangeBalance(Number(body) || 0, token);
       } else if (screen.name === 'vipSettings') {
@@ -304,10 +306,15 @@ export function FeatureScreen({screen}: Props) {
               await updateUserSettings(data, token);
               setStatus('Đã lưu hồ sơ.');
             }}
-            onDestroy={async () => {
-              const token = (await getAuthToken()) || undefined;
-              await destroyAccount(token);
-              setStatus('Đã gửi yêu cầu xóa tài khoản.');
+            onDestroy={async password => {
+              try {
+                const token = (await getAuthToken()) || undefined;
+                await destroyAccount(password, token);
+                await clearSession();
+                replace({name: 'profile'});
+              } catch (error) {
+                setStatus(error instanceof Error ? error.message : 'Không thể xóa tài khoản.');
+              }
             }}
           />
         ) : null}
@@ -361,6 +368,7 @@ export function FeatureScreen({screen}: Props) {
             {[
               'register',
               'passwordSettings',
+              'emailSettings',
               'profileSettings',
               'userSettings',
             ].includes(screen.name) ? (
@@ -368,7 +376,7 @@ export function FeatureScreen({screen}: Props) {
                 value={extra}
                 onChangeText={setExtra}
                 placeholder={
-                  screen.name === 'passwordSettings'
+                  screen.name === 'passwordSettings' || screen.name === 'emailSettings'
                     ? 'Mật khẩu hiện tại'
                     : screen.name === 'register'
                     ? 'Mật khẩu'
@@ -376,6 +384,7 @@ export function FeatureScreen({screen}: Props) {
                 }
                 secureTextEntry={
                   screen.name === 'passwordSettings' ||
+                  screen.name === 'emailSettings' ||
                   screen.name === 'register'
                 }
                 style={styles.featureInput}
@@ -701,11 +710,12 @@ function ProfileSettingsPanel({
   showDestroy = false,
 }: {
   onSave: (data: Record<string, unknown>) => Promise<void>;
-  onDestroy?: () => Promise<void>;
+  onDestroy?: (password: string) => Promise<void>;
   showDestroy?: boolean;
 }) {
   const [name, setName] = useState('');
   const [bio, setBio] = useState('');
+  const [password, setPassword] = useState('');
 
   return (
     <View style={styles.featureForm}>
@@ -728,9 +738,31 @@ function ProfileSettingsPanel({
         <Text style={styles.featureButtonText}>Lưu</Text>
       </Pressable>
       {showDestroy && onDestroy ? (
-        <Pressable style={styles.dangerButton} onPress={onDestroy}>
-          <Text style={styles.featureButtonText}>Yêu cầu xóa tài khoản</Text>
-        </Pressable>
+        <>
+          <TextInput
+            value={password}
+            onChangeText={setPassword}
+            placeholder="Mật khẩu hiện tại để xóa tài khoản"
+            secureTextEntry
+            style={styles.featureInput}
+          />
+          <Pressable
+            disabled={!password}
+            style={styles.dangerButton}
+            onPress={() => Alert.alert(
+              'Xóa tài khoản?',
+              'Tài khoản và tủ truyện trên máy chủ sẽ bị xóa vĩnh viễn.',
+              [
+                {text: 'Hủy', style: 'cancel'},
+                {text: 'Xóa tài khoản', style: 'destructive', onPress: () => {
+                  setPassword('');
+                  void onDestroy(password);
+                }},
+              ],
+            )}>
+            <Text style={styles.featureButtonText}>Xóa tài khoản</Text>
+          </Pressable>
+        </>
       ) : null}
     </View>
   );

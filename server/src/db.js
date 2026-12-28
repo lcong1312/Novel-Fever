@@ -10,6 +10,7 @@ export const pool = mysql.createPool({
   timezone: 'Z',
   connectionLimit: 10,
   waitForConnections: true,
+  queueLimit: 100,
   supportBigNumbers: true,
   bigNumberStrings: true,
   multipleStatements: false,

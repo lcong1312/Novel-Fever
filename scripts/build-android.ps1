@@ -25,8 +25,15 @@ try {
 } finally {
     Pop-Location
 }
-$apk = Join-Path $projectRoot 'android\app\build\outputs\apk\standalone\app-standalone.apk'
-if (-not (Test-Path -LiteralPath $apk)) { throw 'APK output not found.' }
+$outputDir = Join-Path $projectRoot 'android\app\build\outputs\apk\standalone'
+$metadata = Get-Content -LiteralPath (Join-Path $outputDir 'output-metadata.json') -Raw | ConvertFrom-Json
+$artifact = $metadata.elements[0]
+$sourceApk = Join-Path $outputDir $artifact.outputFile
+if (-not (Test-Path -LiteralPath $sourceApk)) { throw 'APK output not found.' }
+$dist = Join-Path $projectRoot 'android\app\build\distributions'
+New-Item -ItemType Directory -Path $dist -Force | Out-Null
+$apk = Join-Path $dist ("NovelFever-{0}.apk" -f $artifact.versionName)
+Copy-Item -LiteralPath $sourceApk -Destination $apk -Force
 Write-Output "APK: $apk"
 if ($Install) {
     $adb = Join-Path $sdkRoot 'platform-tools\adb.exe'

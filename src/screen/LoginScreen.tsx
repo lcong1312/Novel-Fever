@@ -17,8 +17,10 @@ import {useNavigation} from '../services/NavigationContext';
 
 export function LoginScreen({
   setScreen,
+  onAuthenticated,
 }: {
   setScreen: (screen: Screen) => void;
+  onAuthenticated?: (user: User) => void;
 }) {
   const {goBack} = useNavigation();
   const [email, setEmail] = useState('');
@@ -35,16 +37,19 @@ export function LoginScreen({
     setMessage('');
     setSubmitting(true);
     try {
-      if (registering) {
-        await registerApi(email, password);
-      }
-      const result = await loginApi(email, password);
+      const result = registering
+        ? await registerApi(email, password)
+        : await loginApi(email, password);
+      if (!result.token) throw new Error('Không nhận được phiên đăng nhập.');
       await saveSession(result.token, result.user);
+      if (onAuthenticated) {
+        onAuthenticated(result.user);
+        return;
+      }
       setUser(result.user);
       setMessage('Đăng nhập thành công');
       setScreen({name: 'library'});
     } catch (err) {
-      console.error('Login error in AppModel:', err);
       setMessage(err instanceof Error ? err.message : 'Đăng nhập thất bại');
     } finally {
       setSubmitting(false);
@@ -86,7 +91,9 @@ export function LoginScreen({
           {registering ? 'Tạo tài khoản mới' : 'Chào mừng trở lại'}
         </Text>
         <Text style={styles.loginSubtitle}>
-          Đăng nhập để đồng bộ tủ truyện và lịch sử đọc của bạn
+          {onAuthenticated
+            ? 'Đăng nhập để nghe truyện'
+            : 'Đăng nhập để đồng bộ tủ truyện và lịch sử đọc của bạn'}
         </Text>
       </View>
       <View style={styles.loginForm}>
