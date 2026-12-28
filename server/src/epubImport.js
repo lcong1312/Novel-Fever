@@ -3,6 +3,7 @@ import {createInterface} from 'node:readline';
 import {query, transaction} from './db.js';
 import {assert, hash, bookId} from './utils.js';
 import {chapterSignature} from './epub.js';
+import {saveEpubCover, removeEpubCover} from './epubCover.js';
 import {getNovel, normalizeBook, invalidateImportedCatalog} from './catalog.js';
 
 const identity = s =>
@@ -34,8 +35,10 @@ export async function planImport(book, userId, connection) {
   if (!found) return plan;
   const lock = connection ? ' FOR UPDATE' : '';
   const [current] = await query(
-    'SELECT id,title,author FROM novels WHERE id=?' + lock,
-    [found.id],
+    `SELECT n.id,n.title,n.author,LEFT(c.content,2048) AS intro
+     FROM novels n LEFT JOIN chapters c ON c.novel_id=n.id AND c.pos=1 AND c.title=n.title AND n.source=?
+     WHERE n.id=?` + lock,
+    [epubSource, found.id],
     connection,
   );
   assert(current && current.title === found.title && current.author === found.author, 409, changed);
@@ -44,20 +47,23 @@ export async function planImport(book, userId, connection) {
     [found.id],
     connection,
   );
-  const existing = Number(stats.total);
-  Object.assign(plan, {novelId: found.id, existing, author: current.author || book.author});
+  // Earlier imports stored the publisher's information page at position 1.
+  // Compare actual chapters but keep all stored positions and reading links.
+  const offset = /^Epub tạo bởi:[^\n]*\n[\s\S]*\nGiới thiệu truyện\n/iu.test(current.intro || '') ? 1 : 0;
+  const existing = Number(stats.total) - offset;
+  Object.assign(plan, {novelId: found.id, existing, offset, author: current.author || book.author});
   if (count <= existing) return {...plan, action: 'keep'};
   if (!existing) return {...plan, action: 'append'};
   const tail = await query(
-    'SELECT pos,title,content FROM chapters WHERE novel_id=? ORDER BY pos DESC LIMIT 3' + lock,
-    [found.id],
+    'SELECT pos,title,content FROM chapters WHERE novel_id=? AND pos>? ORDER BY pos DESC LIMIT 3' + lock,
+    [found.id, offset],
     connection,
   );
   const matches =
     stats.firstPos === 1 &&
-    stats.lastPos === existing &&
+    stats.lastPos === existing + offset &&
     tail.length === Math.min(3, existing) &&
-    tail.every(row => chapterSignature(row) === book.signatures[row.pos - 1]);
+    tail.every(row => chapterSignature(row) === book.signatures[row.pos - offset - 1]);
   if (matches) return {...plan, action: 'append'};
   const [owner] = await query(
     'SELECT owner_id FROM nf_epub_books WHERE novel_id=?' + lock,
@@ -73,7 +79,7 @@ export async function planImport(book, userId, connection) {
   return {...plan, action: 'replace', revision: hash(JSON.stringify(tail.map(chapterSignature)))};
 }
 
-async function insertChapters(connection, novelId, file, book, skip) {
+async function insertChapters(connection, novelId, file, book, skip, offset) {
   const input = createReadStream(file, {encoding: 'utf8'});
   const lines = createInterface({input, crlfDelay: Infinity});
   let pos = 0,
@@ -107,7 +113,7 @@ async function insertChapters(connection, novelId, file, book, skip) {
       if (bytes + size > 768 * 1024 || params.length >= 500) await flush();
       params.push(
         novelId,
-        pos,
+        pos + offset,
         chapter.title || 'Chương ' + pos,
         chapter.content,
         chapter.content.split(/\s+/u).length,
@@ -122,7 +128,30 @@ async function insertChapters(connection, novelId, file, book, skip) {
   }
 }
 
+// Re-import can repair titles created before the server read EPUB metadata.
+// A bookmark or an append by another reader must not edit a shared book.
+async function missingMetadata(connection, novelId, userId, book) {
+  if (!book.description && !book.genres && !book.status && !book.cover) return;
+  const [row] = await query(
+    `SELECT n.description,n.genres,n.status,n.cover,n.cover_path
+     FROM novels n JOIN nf_epub_books e ON e.novel_id=n.id JOIN nf_users u ON u.id=?
+     WHERE n.id=? AND n.source=? AND (e.owner_id=u.id OR u.role=1) FOR UPDATE`,
+    [userId, novelId, epubSource],
+    connection,
+  );
+  if (!row) return;
+  const changes = {};
+  for (const key of ['description', 'genres', 'status']) {
+    if (!row[key]?.trim() && book[key]) changes[key] = book[key];
+  }
+  if (!row.cover?.trim() && !row.cover_path?.trim() && book.cover) {
+    changes.cover_path = await saveEpubCover(novelId, book.cover);
+  }
+  if (Object.keys(changes).length) return changes;
+}
+
 export async function commitImport({book, plan, file}, user) {
+  let metadata, coverId;
   const id = await transaction(async connection => {
     const [session] = await query(
       'SELECT id FROM nf_sessions WHERE id=? AND user_id=? AND expires_at>UTC_TIMESTAMP() FOR UPDATE',
@@ -134,41 +163,43 @@ export async function commitImport({book, plan, file}, user) {
     assert(
       verified.action === plan.action &&
         verified.existing === plan.existing &&
+        verified.offset === plan.offset &&
         verified.novelId === plan.novelId &&
         verified.revision === plan.revision,
       409,
       changed,
     );
-    const {action, count, existing} = verified;
+    const {action, existing, offset = 0} = verified;
+    const count = verified.count + offset;
     let novelId = verified.novelId;
     if (action === 'create') {
       const slug = 'epub-' + hash(JSON.stringify([identity(book.title), identity(book.author)]));
       const added = await query(
-        `INSERT INTO novels(slug,title,author,description,source,total_chapters,source_total,last_pos,chapters_saved,added_at,last_sync)
-        VALUES(?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(),UTC_TIMESTAMP())`,
-        [slug, book.title, book.author, book.description, epubSource, count, count, count, count],
+        `INSERT INTO novels(slug,title,author,source,total_chapters,source_total,last_pos,chapters_saved,added_at,last_sync)
+        VALUES(?,?,?,?,?,?,?,?,UTC_TIMESTAMP(),UTC_TIMESTAMP())`,
+        [slug, book.title, book.author, epubSource, count, count, count, count],
         connection,
       );
       novelId = added.insertId;
-      await query(
-        'INSERT INTO nf_epub_books(novel_id,owner_id) VALUES(?,?)',
-        [novelId, user.id],
-        connection,
-      );
+      await query('INSERT INTO nf_epub_books(novel_id,owner_id) VALUES(?,?)', [novelId, user.id], connection);
     }
     if (action !== 'keep') {
       let readers = [];
       if (action === 'replace') {
         readers = await query(
           `SELECT l.user_id,c.pos FROM nf_library l JOIN chapters c ON c.id=l.chapter_id
-          WHERE l.novel_id=? FOR UPDATE`,
-          [novelId],
+          WHERE l.novel_id=? AND c.pos>? FOR UPDATE`,
+          [novelId, offset],
           connection,
         );
-        const deleted = await query('DELETE FROM chapters WHERE novel_id=?', [novelId], connection);
+        const deleted = await query(
+          'DELETE FROM chapters WHERE novel_id=? AND pos>?',
+          [novelId, offset],
+          connection,
+        );
         assert(deleted.affectedRows === existing, 409, changed);
       }
-      await insertChapters(connection, novelId, file, book, action === 'append' ? existing : 0);
+      await insertChapters(connection, novelId, file, book, action === 'append' ? existing : 0, offset);
       // DELETE clears the chapter foreign keys. Restore each reader at the
       // same numbered chapter, without applying offsets to different text.
       for (const reader of readers) {
@@ -187,6 +218,18 @@ export async function commitImport({book, plan, file}, user) {
         connection,
       );
     }
+    metadata = await missingMetadata(connection, novelId, user.id, book);
+    if (metadata) {
+      coverId = novelId;
+      const assignments = Object.keys(metadata)
+        .map(key => key + '=?')
+        .join(',');
+      await query(
+        'UPDATE novels SET ' + assignments + ' WHERE id=?',
+        [...Object.values(metadata), novelId],
+        connection,
+      );
+    }
     await query(
       `INSERT INTO nf_library(user_id,novel_id,bookmarked) VALUES(?,?,1)
       ON DUPLICATE KEY UPDATE bookmarked=1,updated_at=UTC_TIMESTAMP(3)`,
@@ -194,7 +237,10 @@ export async function commitImport({book, plan, file}, user) {
       connection,
     );
     return novelId;
+  }).catch(async error => {
+    if (metadata?.cover_path) await removeEpubCover(coverId, metadata.cover_path);
+    throw error;
   });
-  if (plan.action !== 'keep') invalidateImportedCatalog();
+  if (plan.action !== 'keep' || metadata) invalidateImportedCatalog();
   return {action: plan.action, book: normalizeBook(await getNovel(bookId(id)))};
 }

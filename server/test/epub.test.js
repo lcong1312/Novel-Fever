@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {sandbox, makeEpub} from './epubFixture.js';
 import {buffer} from 'node:stream/consumers';
 import {ZipFile} from 'yazl';
+import {readFile, readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import sharp from 'sharp';
 
 let db, owner, other;
 async function api(path, token, body, method) {
@@ -275,4 +278,174 @@ test('admin deletion of an EPUB creation is atomic, clears chapters, discussion 
   assert.equal((await api('/chapters/' + chapter.id)).status, 404);
   assert.equal((await chapters('macthu-book-1')).length, 7);
   assert.equal((await api(adminPath, other)).pagination.total, 3);
+});
+
+const png = await sharp({create: {width: 6, height: 9, channels: 3, background: 'navy'}})
+  .png()
+  .toBuffer();
+const artwork = {
+  manifest: '<item id="photo" href="Images/art%201.png" media-type="image/png" properties="cover-image"/>',
+  files: {'Images/art 1.png': png},
+};
+const storedCovers = () =>
+  readdir(join(db.coverRoot, 'epub')).catch(error => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+
+test('EPUB 3 story info and artwork are metadata, never chapter one or a public preview file', async () => {
+  const title = 'Tàu đêm';
+  const options = {
+    title,
+    manifest: artwork.manifest + '<item id="info" href="info.xhtml" media-type="application/xhtml+xml"/>',
+    front: '<itemref idref="info"/>',
+    files: {
+      ...artwork.files,
+      'info.xhtml': `<body class="story-info"><h1>${title}</h1><p>Epub tạo bởi: Nguồn</p>
+        <dl><dt>Tác giả</dt><dd>Tác giả thử</dd><dt>Thể loại</dt><dd>Đô Thị, Võng Du</dd>
+        <dt>Trạng thái</dt><dd>Hoàn thành</dd></dl><h2>Giới thiệu truyện</h2>
+        <p>Chào <em>bạn</em> &amp; tôi.</p><script>bad()</script><p>Đoạn cuối.</p></body>`,
+    },
+  };
+  const p = await preview(owner, 2, 'create', options);
+  assert.deepEqual(await storedCovers(), []);
+  const book = await commit(owner, p);
+  assert.equal(book.description, 'Chào bạn & tôi.\n\nĐoạn cuối.');
+  assert.equal(book.status_name, 'Hoàn thành');
+  assert.deepEqual(
+    book.genres.map(g => g.name),
+    ['Đô Thị', 'Võng Du'],
+  );
+  assert.deepEqual(
+    (await chapters(book.id)).map(c => c.name),
+    ['Ngày 1', 'Ngày 2'],
+  );
+  assert.ok(book.has_local_cover);
+  const coverPath = new URL(book.cover).pathname;
+  const response = await fetch(new URL(coverPath, db.base));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'image/jpeg');
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal((await sharp(bytes).metadata()).height, 9);
+  const [name] = await storedCovers();
+  assert.deepEqual(await readFile(join(db.coverRoot, 'epub', name)), bytes);
+  assert.equal((await api('/books/' + book.id)).data.description, book.description);
+  const [listed] = (await api(adminPath + '?q=' + encodeURIComponent(title), other)).data;
+  assert.equal(listed.cover, book.cover);
+  assert.equal((await remove(other, listed)).status, 200);
+  assert.deepEqual(await storedCovers(), []);
+});
+
+test('failed confirmation removes the new image and rolls back metadata', async () => {
+  const title = 'Giao dịch lỗi';
+  const p = await preview(owner, 1, 'create', {title, ...artwork});
+  await db.admin.query(
+    "CREATE TRIGGER block_bookmark BEFORE INSERT ON nf_library FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test rollback'",
+  );
+  try {
+    assert.equal((await confirm(owner, p)).status, 500);
+    assert.deepEqual((await db.admin.query('SELECT id FROM novels WHERE title=?', [title]))[0], []);
+    assert.deepEqual(await storedCovers(), []);
+  } finally {
+    await db.admin.query('DROP TRIGGER block_bookmark');
+  }
+});
+
+test('EPUB 2 cover ID and HTML description can fill gaps once without changing chapters or existing fields', async () => {
+  const title = 'Dòng sông';
+  const book = await commit(other, await preview(other, 2, 'create', {title}));
+  const original = await chapters(book.id);
+  const options = {
+    title,
+    metadata: `<meta name="cover" content="jacket"/>
+      <dc:description><![CDATA[<p>Gió &amp; nước</p><style>bad</style><p>Sáng nay.</p>]]></dc:description>`,
+    manifest: '<item id="jacket" href="art.png" media-type="image/png"/>',
+    files: {'art.png': png},
+  };
+  const untouched = await commit(owner, await preview(owner, 2, 'keep', options));
+  assert.equal(untouched.description, '');
+  assert.equal(untouched.has_local_cover, false);
+  const repaired = await commit(other, await preview(other, 2, 'keep', options));
+  assert.equal(repaired.description, 'Gió & nước\n\nSáng nay.');
+  assert.equal(repaired.has_local_cover, true);
+  assert.deepEqual(await chapters(book.id), original);
+  const files = await storedCovers();
+  const again = await commit(
+    other,
+    await preview(other, 3, 'append', {
+      ...options,
+      metadata: options.metadata.replace('Sáng nay', 'Thay đổi'),
+    }),
+  );
+  assert.equal(again.description, repaired.description);
+  assert.deepEqual(await storedCovers(), files);
+});
+
+test('a guide cover can wrap a local image in SVG, and nested OPF descriptions retain text', async () => {
+  const p = await preview(owner, 1, 'create', {
+    title: 'Những ngày xa',
+    metadata: '<dc:description><p>Đoạn <em>văn</em> ngắn</p></dc:description>',
+    guide: '<guide><reference type="cover" href="Text/start.xhtml#top"/></guide>',
+    files: {'Text/start.xhtml': '<svg><image xlink:href="../art.png"/></svg>', 'art.png': png},
+  });
+  const book = await commit(owner, p);
+  assert.equal(book.description, 'Đoạn văn ngắn');
+  assert.equal(book.has_local_cover, true);
+});
+
+test('external, traversing and corrupt image references cannot become a cover or drop a real chapter', async () => {
+  const before = await storedCovers();
+  const p = await preview(owner, 1, 'create', {
+    title: 'Bìa không hợp lệ',
+    metadata: '<meta name="cover" content="outside"/>',
+    manifest: `<item id="remote" href="https://example.invalid/art.png" media-type="image/png" properties="cover-image"/>
+      <item id="outside" href="../../bad.jpg" media-type="image/jpeg"/>
+      <item id="cover" href="fake.jpg" media-type="image/jpeg"/>`,
+    files: {'fake.jpg': Buffer.from([255, 216, 255, 0, 0, 0])},
+  });
+  const book = await commit(owner, p);
+  assert.equal(book.has_local_cover, false);
+  assert.equal(book.chapter_count, 1);
+  assert.deepEqual(await storedCovers(), before);
+});
+
+test('a legacy information page keeps its position on repair and append', async () => {
+  const {
+    data: {token},
+  } = await api('/auth/register', null, {
+    email: 'legacy@example.invalid',
+    password: 'Example-test-258',
+  });
+  const title = 'Đường xưa';
+  const book = await commit(token, await preview(token, 2, 'create', {title}));
+  const id = Number(book.id.split('-').pop());
+  await db.admin.query('UPDATE chapters SET pos=pos+1 WHERE novel_id=? ORDER BY pos DESC', [id]);
+  await db.admin.query('INSERT INTO chapters(novel_id,pos,title,content) VALUES(?,1,?,?)', [
+    id,
+    title,
+    'Epub tạo bởi: Nguồn\n\nTác giảTên\n\nGiới thiệu truyện\n\nLời giới thiệu.',
+  ]);
+  const before = await chapters(book.id);
+  const options = {
+    title,
+    metadata: '<dc:subject>Tiên hiệp</dc:subject><dc:subject>Hệ thống</dc:subject>',
+    manifest: '<item id="info" href="info.xhtml" media-type="application/xhtml+xml"/>',
+    front: '<itemref idref="info"/>',
+    files: {'info.xhtml': '<body class="story-info"><h2>Giới thiệu truyện</h2><p>Lời giới thiệu.</p></body>'},
+  };
+  const plan = await preview(token, 2, 'keep', options);
+  assert.equal(plan.existing, 2);
+  const repaired = await commit(token, plan);
+  assert.equal(repaired.description, 'Lời giới thiệu.');
+  assert.deepEqual(
+    repaired.genres.map(g => g.name),
+    ['Tiên Hiệp', 'Hệ Thống'],
+  );
+  assert.deepEqual(await chapters(book.id), before);
+  const appended = await commit(token, await preview(token, 3, 'append', options));
+  assert.equal(appended.chapter_count, 4);
+  const after = await chapters(book.id);
+  assert.deepEqual(after.slice(0, 3), before);
+  assert.equal(after[3].name, 'Ngày 3');
+  assert.equal(after[3].index, 4);
 });

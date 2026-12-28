@@ -4,6 +4,7 @@ import {invalidateImportedCatalog} from './catalog.js';
 import {coverUrl} from './covers.js';
 import {query, transaction} from './db.js';
 import {epubSource} from './epubImport.js';
+import {removeEpubCover} from './epubCover.js';
 import {assert, bookId, hash, id, ok, pageOf, pagination} from './utils.js';
 
 export const epubAdmin = Router();
@@ -87,7 +88,7 @@ async function clearDiscussion(novelId, connection) {
 
 epubAdmin.delete('/admin/epubs/:bookId', async (req, res) => {
   const novelId = id(req.params.bookId);
-  await transaction(async connection => {
+  const cover = await transaction(async connection => {
     const [account] = await query(
       'SELECT role FROM nf_users WHERE id=? FOR UPDATE',
       [req.user.id],
@@ -113,7 +114,9 @@ epubAdmin.delete('/admin/epubs/:bookId', async (req, res) => {
     // InnoDB cascades to chapters, personal libraries, ownership and view counters.
     const result = await query('DELETE FROM nf_deletable_epubs WHERE id=?', [novelId], connection);
     assert(result.affectedRows === 1, 409, stale);
+    return row.cover_path;
   });
   invalidateImportedCatalog();
+  await removeEpubCover(novelId, cover);
   ok(res, {book_id: bookId(novelId)});
 });

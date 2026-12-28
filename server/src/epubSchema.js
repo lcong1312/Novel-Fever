@@ -28,7 +28,7 @@ export async function grantEpubAccess(connection, database = 'macthu', user = 'n
       (SELECT 1 FROM ${database}.nf_epub_books e WHERE e.novel_id=n.id)`);
   await connection.query(`GRANT SELECT, DELETE ON ${database}.nf_deletable_epubs TO ${account}`);
   await connection.query(`GRANT INSERT (slug,title,author,description,source,total_chapters,source_total,last_pos,chapters_saved,added_at,last_sync),
-    UPDATE (source,total_chapters,source_total,last_pos,chapters_saved,last_sync)
+    UPDATE (description,genres,status,cover_path,source,total_chapters,source_total,last_pos,chapters_saved,last_sync)
     ON ${database}.novels TO ${account}`);
   await connection.query(
     `GRANT INSERT (novel_id,pos,title,content,words,fetched_at),DELETE ON ${database}.chapters TO ${account}`,

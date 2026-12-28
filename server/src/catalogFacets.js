@@ -24,11 +24,17 @@ const genres = {
   20: 'Kỳ Ảo',
   22: 'Light Novel',
 };
+// EPUB subjects and crawler labels use different capitalization. Match the
+// catalog spelling so a filtered genre or tag retains its numeric ID.
+const catalogLabels = new Map(
+  [...Object.values(genres), ...Object.values(tags)].map(name => [name.toLowerCase(), name]),
+);
 export const labelsOf = row =>
   (row.genres || '')
     .split(/[,;|]/)
     .map(s => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map(name => catalogLabels.get(name.toLowerCase()) || name);
 export const genreName = value => genres[value] || value;
 export const tagName = value => tags[value] || value;
 export const genreId = name =>

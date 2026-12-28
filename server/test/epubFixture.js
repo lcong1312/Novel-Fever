@@ -1,6 +1,9 @@
 import {randomBytes} from 'node:crypto';
 import {spawn, execFileSync} from 'node:child_process';
 import {once} from 'node:events';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {buffer} from 'node:stream/consumers';
 import mysql from 'mysql2/promise';
 import {ZipFile} from 'yazl';
@@ -8,7 +11,18 @@ import {grantEpubAccess} from '../src/epubSchema.js';
 
 export async function makeEpub(
   count,
-  {title = 'Nhật ký trên đảo', author = 'Tác giả thử', change = 0, prefix = '', bad = false} = {},
+  {
+    title = 'Nhật ký trên đảo',
+    author = 'Tác giả thử',
+    change = 0,
+    prefix = '',
+    bad = false,
+    metadata = '',
+    manifest = '',
+    front = '',
+    guide = '',
+    files = {},
+  } = {},
 ) {
   const zip = new ZipFile();
   const add = (name, body) => zip.addBuffer(Buffer.from(body), name);
@@ -21,18 +35,19 @@ export async function makeEpub(
   add(
     'OPS/content.opf',
     `<package xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <metadata><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator></metadata>
-    <manifest>
+    <metadata><dc:title>${title}</dc:title><dc:creator>${author}</dc:creator>${metadata}</metadata>
+    <manifest>${manifest}
       <item id="toc" properties="nav" href="toc.xhtml" media-type="application/xhtml+xml"/>
       ${[...ids]
         .reverse()
         .map(i => `<item id="c${i}" href="Text/part%20${i}.xhtml" media-type="application/xhtml+xml"/>`)
         .join('')}
     </manifest>
-    <spine><itemref idref="toc"/>${ids.map(i => `<itemref idref="c${i}"/>`).join('')}</spine>
+    <spine>${front}<itemref idref="toc"/>${ids.map(i => `<itemref idref="c${i}"/>`).join('')}</spine>${guide}
   </package>`,
   );
   add('OPS/toc.xhtml', '<nav epub:type="toc"><a href="Text/part%201.xhtml">Khởi đầu</a></nav>');
+  for (const [name, data] of Object.entries(files)) add('OPS/' + name, data);
   for (const i of ids) {
     if (bad && i === count) continue;
     add(
@@ -61,7 +76,8 @@ export async function sandbox(port = 18795) {
   const account = "'" + user + "'@'127.0.0.1'";
   let created = false,
     granted = false,
-    child;
+    child,
+    coverRoot;
   async function close() {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
@@ -72,9 +88,11 @@ export async function sandbox(port = 18795) {
       if (created) await admin.query('DROP DATABASE ' + database);
     } finally {
       await admin.end();
+      if (coverRoot) await rm(coverRoot, {recursive: true, force: true});
     }
   }
   try {
+    coverRoot = await mkdtemp(join(tmpdir(), 'nf-epub-covers-'));
     await admin.query('CREATE DATABASE ' + database + ' CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
     created = true;
     await admin.query('USE ' + database);
@@ -93,6 +111,7 @@ export async function sandbox(port = 18795) {
       DB_PASSWORD: process.env.MYSQL_ADMIN_PASSWORD || '',
       PORT: String(port),
       HOST: '127.0.0.1',
+      COVER_ROOT: coverRoot,
       CIT_VOICE_WARMUP: '0',
     };
     execFileSync(process.execPath, ['src/migrate.js'], {env, windowsHide: true});
@@ -109,9 +128,7 @@ export async function sandbox(port = 18795) {
       'nf_book_stats',
       'nf_daily_views',
     ]) {
-      await admin.query(
-        'GRANT SELECT,INSERT,UPDATE,DELETE ON ' + database + '.' + table + ' TO ' + account,
-      );
+      await admin.query('GRANT SELECT,INSERT,UPDATE,DELETE ON ' + database + '.' + table + ' TO ' + account);
     }
     await grantEpubAccess(admin, database, user);
     child = spawn(process.execPath, ['src/index.js'], {
@@ -128,7 +145,7 @@ export async function sandbox(port = 18795) {
         setTimeout(() => reject(new Error('Test server unavailable')), 12000).unref(),
       ),
     ]);
-    return {base: 'http://127.0.0.1:' + port + '/api', admin, close};
+    return {base: 'http://127.0.0.1:' + port + '/api', admin, close, coverRoot};
   } catch (error) {
     await close();
     throw error;

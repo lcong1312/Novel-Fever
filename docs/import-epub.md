@@ -22,13 +22,23 @@ Máy chủ tìm truyện theo tên và tác giả, chuẩn hóa Unicode, chữ h
 | Dữ liệu trong kho | Sau khi xác nhận |
 | --- | --- |
 | Chưa có truyện | Tạo truyện và các chương. Tài khoản tạo truyện trở thành chủ sở hữu. |
-| Số chương EPUB bằng hoặc ít hơn | Giữ toàn bộ nội dung và nguồn cũ, thêm bản đang có vào Đánh dấu của người nhập. |
+| Số chương EPUB bằng hoặc ít hơn | Giữ nguyên chương và nguồn cũ, thêm bản đang có vào Đánh dấu của người nhập. |
 | EPUB dài hơn và khớp đoạn cuối | Giữ nguyên mã các chương cũ, chỉ thêm phần tiếp theo. Nếu kho chưa có chương nào, nhập từ chương đầu. |
 | EPUB dài hơn và không khớp đoạn cuối | Chỉ quản trị viên hoặc chủ sở hữu truyện được xác nhận thay toàn bộ chương. Mọi thay đổi nằm trong cùng giao dịch với thao tác thêm vào tủ. Nếu ghi lỗi, giao dịch được hoàn tác. |
 
 Máy chủ so sánh tối đa 3 chương cuối của bản trong kho với **chính các vị trí đó** trong EPUB. Ví dụ, nếu kho có 100 chương và EPUB có 120 chương, máy chủ đối chiếu chương 98–100 của hai bản. So sánh cả tiêu đề và nội dung, bỏ qua tiền tố số chương trong tiêu đề và khác biệt khoảng trắng. Nếu số thứ tự cũ bị khuyết, không tự nối.
 
 Nguồn của truyện được tạo mới, nối thêm hoặc thay chương là `Import Epub`. Nối chương không chuyển quyền sở hữu truyện. Truyện có sẵn từ nguồn khác và truyện có chủ tài khoản đã bị xóa là truyện chung. Khi thay toàn bộ chương, các chương có mã mới. Máy chủ chuyển dấu đọc của từng người về đầu chương có số thứ tự tương ứng. Nội dung đã tải ngoại tuyến trên thiết bị khác có thể vẫn là bản cũ cho tới khi đồng bộ.
+
+## Mô tả và ảnh bìa
+
+Máy chủ ưu tiên mô tả trong tệp OPF của EPUB. Nếu thiếu, máy chủ đọc phần **Giới thiệu truyện** trên trang thông tin đầu sách, giữ các đoạn văn và bỏ thẻ HTML. Trang thông tin riêng như `info.xhtml` của AudioTruyenFull không tính vào số chương. Máy chủ cũng lấy thể loại và trạng thái khi sách ghi rõ các thông tin này.
+
+Ảnh bìa có thể được khai báo bằng `cover-image` của EPUB 3, thẻ `meta` của EPUB 2 hoặc đường dẫn trong trang bìa. Máy chủ chỉ đọc ảnh JPEG, PNG, WebP hoặc GIF bên trong tệp, tối đa 8 MiB và 24 triệu điểm ảnh. Khi xác nhận, máy chủ lưu bìa JPEG vừa khung 1.200 × 1.800 dưới thư mục `epub` của `COVER_ROOT` và trả đường dẫn `/api/covers/:id` cho ứng dụng. Ảnh thiếu hoặc lỗi không làm gián đoạn nhập văn bản. Máy chủ không tải ảnh từ liên kết bên ngoài.
+
+Với truyện tạo từ EPUB, chủ sở hữu hoặc quản trị viên có thể nhập lại để bổ sung những trường còn trống, kể cả khi số chương không tăng. Các trường đã có dữ liệu được giữ nguyên. Máy chủ xóa bản EPUB tải lên sau khi phân tích nên cần chọn lại tệp để bổ sung bìa còn thiếu.
+
+Một số bản cũ lưu trang thông tin có dòng “Epub tạo bởi” và “Giới thiệu truyện” ở vị trí đầu tiên. Máy chủ giữ trang này và thứ tự cũ. Khi đối chiếu để nối chương, số chương trong bản xem trước không tính trang thông tin nên có thể ít hơn một so với danh sách đang đọc.
 
 ## Phân quyền trong phpMyAdmin
 
@@ -54,7 +64,7 @@ node scripts/enable-epub.mjs
 Restart-Service NovelFeverAPI
 ```
 
-Lệnh cuối cần PowerShell quản trị Windows. Lệnh nâng cấp có thể chạy lại, giữ quyền hiện có của người dùng. Cấu hình này không tự chọn quản trị viên. Khi kiểm tra sau khởi động, gửi `POST /api/imports/epub` không kèm phiên sẽ nhận HTTP 401. HTTP 404 cho biết cần kiểm tra lại bản dịch vụ đang chạy.
+Lệnh cuối cần PowerShell quản trị Windows. Khi nâng cấp tính năng bìa, chạy lại các lệnh trên để cài `sharp` và cấp quyền cập nhật các cột `description`, `genres`, `status` và `cover_path` trong bảng `novels`. Tài khoản chạy dịch vụ cần quyền ghi vào thư mục `epub` dưới `COVER_ROOT` (mặc định là `D:/macthu-assets/covers`). Cấu hình này không tự chọn quản trị viên. Khi kiểm tra sau khởi động, gửi `POST /api/imports/epub` không kèm phiên sẽ nhận HTTP 401. HTTP 404 cho biết cần kiểm tra lại bản dịch vụ đang chạy.
 
 ### Giao thức nhập
 
@@ -62,7 +72,7 @@ Lệnh cuối cần PowerShell quản trị Windows. Lệnh nâng cấp có th�
 - `POST /api/imports/epub/:key/confirm` nhận JSON có `action` giống bản xem trước. Yêu cầu phải dùng cùng phiên, trong vòng 10 phút. Máy chủ kiểm tra lại số chương, quyền và phương án trước khi ghi. Tệp tạm bị xóa sau khi kết thúc.
 - `DELETE /api/imports/epub/:key` hủy bản xem trước của phiên này. Một phiên chỉ giữ một bản xem trước gần nhất.
 
-Máy chủ đọc thứ tự tài liệu trong EPUB, hỗ trợ mục lục NCX và trình đơn điều hướng EPUB 3. Chỉ nhập văn bản, không nhập bìa, ảnh minh họa hoặc âm thanh. Tệp được mã hóa và truyện chỉ có hình ảnh không được hỗ trợ. Giới hạn 20.000 chương, 256 MiB sau giải nén và 192 MiB văn bản trung gian. Mỗi dòng dữ liệu chương phải dưới 768 KiB để vừa giới hạn gói MySQL trên máy hiện tại.
+Máy chủ đọc thứ tự tài liệu trong EPUB, hỗ trợ mục lục NCX và trình đơn điều hướng EPUB 3. Ngoài bìa, máy chủ chỉ nhập văn bản. Tệp được mã hóa và truyện chỉ có hình ảnh không được hỗ trợ. Giới hạn 20.000 chương, 256 MiB sau giải nén và 192 MiB văn bản trung gian. Mỗi dòng dữ liệu chương phải dưới 768 KiB để vừa giới hạn gói MySQL trên máy hiện tại.
 
 ### API quản trị
 
